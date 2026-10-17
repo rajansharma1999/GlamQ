@@ -1,0 +1,47 @@
+name: Database Security & pgTAP Verification
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'supabase/**'
+      - '.github/workflows/database_security_test.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'supabase/**'
+      - '.github/workflows/database_security_test.yml'
+  workflow_dispatch:
+
+jobs:
+  test-database-security:
+    name: Run Database Migrations & pgTAP Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: 2.12.0
+
+      - name: Verify Docker environment
+        run: |
+          docker --version
+          supabase --version
+
+      - name: Start local disposable Supabase stack
+        run: |
+          supabase start
+
+      - name: Execute pgTAP database test suite
+        run: |
+          supabase test db --local
+
+      - name: Stop local Supabase stack
+        if: always()
+        run: |
+          supabase stop

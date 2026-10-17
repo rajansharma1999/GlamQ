@@ -51,3 +51,7 @@ app.*.map.json
 .env*
 !.env.example
 
+# Supabase CLI local temporary and branch files
+supabase/.temp/
+supabase/.branches/
+
