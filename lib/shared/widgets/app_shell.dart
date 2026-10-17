@@ -39,7 +39,7 @@ class AppShellScreen extends StatelessWidget {
                     ),
                     child: Center(
                       child: Icon(
-                        Icons.spa_outlined,
+                        Icons.access_time_rounded,
                         size: 36,
                         color: context.colorScheme.primary,
                       ),

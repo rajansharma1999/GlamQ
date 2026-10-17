@@ -11,7 +11,7 @@ class AppConstants {
   static const String appName = 'GlamQ';
 
   /// Application tagline.
-  static const String appTagline = 'Your Premium Beauty & Grooming Marketplace';
+  static const String appTagline = 'Your Time. Your Turn.';
 
   /// Initial fallback platform fee (in INR) per completed booking.
   ///
@@ -20,6 +20,9 @@ class AppConstants {
   /// Do NOT hardcode this value in calculations or business logic;
   /// always fetch the active platform fee from configuration service/backend.
   static const double initialPlatformFee = 8.0;
+
+  /// Initial fallback cancellation fee (in INR) for eligible customer cancellations after confirmation.
+  static const double initialCancellationFee = 2.0;
 
   /// Currency code and symbol.
   static const String currencyCode = 'INR';
