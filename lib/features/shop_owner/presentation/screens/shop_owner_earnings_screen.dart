@@ -71,12 +71,17 @@ class ShopOwnerEarningsScreen extends ConsumerWidget {
                         child: FilterChip(
                           label: Text(filter.label),
                           selected: isSelected,
+                          backgroundColor: AppColors.surface,
                           selectedColor: AppColors.primaryContainer,
+                          side: BorderSide(
+                            color: isSelected ? AppColors.primary : AppColors.border,
+                            width: 1,
+                          ),
                           checkmarkColor: AppColors.primary,
                           labelStyle: AppTypography.labelSmall(
                             isSelected ? AppColors.primaryDark : AppColors.textPrimary,
                           ).copyWith(
-                            fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                            fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
                           ),
                           onSelected: (_) => notifier.setEarningsDateFilter(filter),
                         ),
@@ -99,7 +104,7 @@ class ShopOwnerEarningsScreen extends ConsumerWidget {
                         children: [
                           Expanded(
                             child: Text(
-                              "NET SHOP EARNINGS (${state.earningsDateFilter.label.toUpperCase()})",
+                              "ESTIMATED SHOP EARNINGS (${state.earningsDateFilter.label.toUpperCase()})",
                               overflow: TextOverflow.ellipsis,
                               style: AppTypography.labelSmall(AppColors.primaryDark).copyWith(
                                 letterSpacing: 0.5,
@@ -123,6 +128,11 @@ class ShopOwnerEarningsScreen extends ConsumerWidget {
                       ),
                       AppSpacing.gapVerticalXxs,
                       Text(
+                        'Booking-based estimate only. Not a verified bank balance or payout.',
+                        style: AppTypography.caption(AppColors.textDisabled),
+                      ),
+                      AppSpacing.gapVerticalXxs,
+                      Text(
                         'Gross Service Value: ${earnings.grossServiceValueFormatted} • Platform Fees: -${earnings.platformFeesFormatted}',
                         style: AppTypography.bodySmall(AppColors.textSecondary),
                       ),
@@ -130,7 +140,7 @@ class ShopOwnerEarningsScreen extends ConsumerWidget {
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
                           child: Text(
-                            'Platform Cancellation Fee (Retained by GlamQ): ${earnings.cancellationFeesFormatted} (${earnings.cancellationFeesCount} eligible cancellations)',
+                            'Cancellation Fee Policy Estimate: ${earnings.cancellationFeesFormatted} (${earnings.cancellationFeesCount} eligible cancellations — policy candidate)',
                             style: AppTypography.caption(AppColors.textSecondary),
                           ),
                         ),
@@ -138,7 +148,7 @@ class ShopOwnerEarningsScreen extends ConsumerWidget {
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
                           child: Text(
-                            'Refunds Deducted: -${earnings.totalRefundsFormatted} (Fee reversal credited)',
+                            'Refund amount reflected in estimate: -${earnings.totalRefundsFormatted}',
                             style: AppTypography.caption(AppColors.error),
                           ),
                         ),
@@ -193,7 +203,7 @@ class ShopOwnerEarningsScreen extends ConsumerWidget {
                 // 4. PAYMENT COLLECTION CHANNELS
                 const GlamSectionHeader(
                   title: 'Payment Channel Breakdown',
-                  subtitle: 'Direct-to-shop payments vs GlamQ online collections',
+                  subtitle: 'Direct counter settlement vs online status',
                 ),
                 AppSpacing.gapVerticalSm,
                 Row(
@@ -202,18 +212,18 @@ class ShopOwnerEarningsScreen extends ConsumerWidget {
                       title: 'Direct-to-Shop',
                       subtitle: 'Counter Cash / UPI',
                       collectedAmount: earnings.directToShopCollectedFormatted,
-                      feeNote: 'Platform fees owed: ${earnings.platformFeesOwedFormatted}',
+                      feeNote: 'Direct customer counter settlement',
                       icon: Icons.storefront_outlined,
                       accentColor: AppColors.primary,
                     ),
                     AppSpacing.gapHorizontalSm,
                     _buildChannelCard(
-                      title: 'GlamQ Online',
-                      subtitle: 'Prepaid Digital',
-                      collectedAmount: earnings.glamQCollectedFormatted,
-                      feeNote: 'Online payout: ${earnings.onlinePayoutFormatted}',
+                      title: 'Online Payment',
+                      subtitle: 'Gateway Inactive',
+                      collectedAmount: 'Unavailable',
+                      feeNote: 'Online payments are not available yet.',
                       icon: Icons.credit_card_outlined,
-                      accentColor: AppColors.secondaryDark,
+                      accentColor: AppColors.textDisabled,
                     ),
                   ],
                 ),
@@ -233,7 +243,8 @@ class ShopOwnerEarningsScreen extends ConsumerWidget {
                       Wrap(
                         alignment: WrapAlignment.spaceBetween,
                         crossAxisAlignment: WrapCrossAlignment.center,
-                        runSpacing: 4,
+                        spacing: AppSpacing.sm,
+                        runSpacing: AppSpacing.xs,
                         children: [
                           Row(
                             mainAxisSize: MainAxisSize.min,
@@ -272,13 +283,17 @@ class ShopOwnerEarningsScreen extends ConsumerWidget {
                           isNegative: true,
                         ),
                       _buildFeeRow(
-                        'Platform Fee (₹$feeRupees × ${earnings.completedBookingsCount} completed bookings)',
-                        '-${earnings.platformFeesFormatted}',
-                        isNegative: true,
+                        earnings.totalPlatformFeesPaise > 0
+                            ? 'Platform Fees (Recorded)'
+                            : 'Platform Fees (Recorded: ₹0)',
+                        earnings.totalPlatformFeesPaise > 0
+                            ? '-${earnings.platformFeesFormatted}'
+                            : '₹0',
+                        isNegative: earnings.totalPlatformFeesPaise > 0,
                       ),
                       const Divider(height: AppSpacing.md),
                       _buildFeeRow(
-                        'Net Shop Earnings',
+                        'Estimated Shop Earnings',
                         earnings.netShopEarningsFormatted,
                         isTotal: true,
                       ),
@@ -298,7 +313,7 @@ class ShopOwnerEarningsScreen extends ConsumerWidget {
                                 AppSpacing.gapHorizontalXs,
                                 Expanded(
                                   child: Text(
-                                    'Platform Fee: ₹$feeRupees assessed once per eligible completed booking (deducted from gross sales).',
+                                    'Standard platform fee: ₹$feeRupees per completed booking (development fallback estimate; not actively collected). Recorded transaction totals reflect actual charged amounts.',
                                     style: AppTypography.caption(AppColors.textSecondary),
                                   ),
                                 ),
@@ -311,7 +326,7 @@ class ShopOwnerEarningsScreen extends ConsumerWidget {
                                 AppSpacing.gapHorizontalXs,
                                 Expanded(
                                   child: Text(
-                                    'Cancellation Fee: ₹$cancelFeeRupees retained by GlamQ platform on customer cancellations after slot confirmation. (Assessed: ${earnings.cancellationFeesFormatted} across ${earnings.cancellationFeesCount} eligible cancellations — retained by GlamQ, not added to shop earnings). Cancelled bookings incur ₹0 platform completion fee.',
+                                    'Cancellation Fee Policy: ₹$cancelFeeRupees candidate estimate for eligible cancellations. Fee is currently uncollected and not retained from merchants.',
                                     style: AppTypography.caption(AppColors.textSecondary),
                                   ),
                                 ),
@@ -416,7 +431,9 @@ class ShopOwnerEarningsScreen extends ConsumerWidget {
                                   ),
                                   if (isCompleted)
                                     Text(
-                                      'Platform Fee: ₹$feeRupees',
+                                      b.platformFeePaise > 0
+                                          ? 'Platform Fee: ${b.platformFeeFormatted}'
+                                          : 'Platform Fee: ₹0 (Recorded)',
                                       style: AppTypography.caption(AppColors.secondaryDark),
                                     )
                                   else if (isCancelled)
@@ -493,7 +510,7 @@ class ShopOwnerEarningsScreen extends ConsumerWidget {
                                       const SizedBox(width: 8),
                                       Expanded(
                                         child: Text(
-                                          isDirect ? 'Direct Counter (Fee Owed)' : 'Online Collection (Payout Pending)',
+                                          isDirect ? 'Direct Counter (Customer pays salon directly)' : 'Online payments are not available yet',
                                           textAlign: TextAlign.end,
                                           overflow: TextOverflow.ellipsis,
                                           style: AppTypography.caption(AppColors.textSecondary),

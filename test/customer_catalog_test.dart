@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glamq/app/theme/app_theme.dart';
+import 'package:glamq/core/errors/failure.dart';
 import 'package:glamq/core/services/supabase_service.dart';
 import 'package:glamq/features/customer/data/repositories/mock_customer_catalog_repository.dart';
 import 'package:glamq/features/customer/data/repositories/supabase_customer_catalog_repository.dart';
@@ -10,22 +12,42 @@ import 'package:glamq/features/customer/domain/models/customer_catalog.dart';
 import 'package:glamq/features/customer/domain/repositories/customer_catalog_repository.dart';
 import 'package:glamq/features/customer/presentation/providers/customer_cart_provider.dart';
 import 'package:glamq/features/customer/presentation/providers/customer_catalog_provider.dart';
+import 'package:glamq/app/router.dart';
 import 'package:glamq/features/customer/presentation/screens/customer_explore_screen.dart';
 import 'package:glamq/features/customer/presentation/screens/customer_home_screen.dart';
+import 'package:glamq/features/customer/presentation/screens/customer_shop_detail_screen.dart';
 import 'package:glamq/features/customer/presentation/widgets/shop_services_modal.dart';
+import 'package:glamq/features/customer/domain/models/customer_address.dart';
+import 'package:glamq/features/customer/domain/models/shop_storefront_details.dart';
+import 'package:glamq/features/customer/presentation/providers/customer_address_provider.dart';
 import 'package:go_router/go_router.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' hide AuthState;
+import 'package:glamq/core/constants/app_constants.dart';
+import 'package:glamq/features/auth/presentation/controllers/auth_controller.dart';
+import 'package:glamq/features/booking/presentation/providers/booking_repository_provider.dart';
+import 'package:glamq/features/shop_owner/domain/models/shop_booking.dart';
+import 'package:glamq/shared/models/user_role.dart';
+import 'package:glamq/shared/widgets/glam_brand_header.dart';
 
-class _FakeCatalogRepository implements CustomerCatalogRepository {
+class _FakeCatalogRepository extends CustomerCatalogRepository {
   final CustomerCatalog Function() _catalogProvider;
+  final Future<ShopStorefrontDetails> Function(String shopId)? _storefrontProvider;
   int callCount = 0;
 
-  _FakeCatalogRepository(this._catalogProvider);
+  _FakeCatalogRepository(this._catalogProvider, [this._storefrontProvider]);
 
   @override
   Future<CustomerCatalog> getCatalog() async {
     callCount++;
     return _catalogProvider();
+  }
+
+  @override
+  Future<ShopStorefrontDetails> getShopStorefrontDetails(String shopId) async {
+    if (_storefrontProvider != null) {
+      return _storefrontProvider!(shopId);
+    }
+    return super.getShopStorefrontDetails(shopId);
   }
 }
 
@@ -514,7 +536,7 @@ void main() {
       expect(find.text('Explore Destination Page'), findsOneWidget);
     });
 
-    testWidgets('Tapping Book on Laxmi beauty parlour card navigates to Explore with shopId and displays active services', (tester) async {
+    testWidgets('Tapping Laxmi beauty parlour card on Home navigates to Customer Shop Detail and displays active services', (tester) async {
       tester.view.physicalSize = const Size(1080, 2400);
       tester.view.devicePixelRatio = 2.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -587,7 +609,42 @@ void main() {
         isMockData: false,
       );
 
-      final repo = _FakeCatalogRepository(() => catalog);
+      final confirmedWeeklySchedule = [
+        for (int day = 0; day < 7; day++)
+          ShopOperatingHour(
+            dayOfWeek: day,
+            openingTime: '09:00:00',
+            closingTime: '20:30:00',
+            isClosed: false,
+          ),
+      ];
+
+      final laxmiStorefront = ShopStorefrontDetails(
+        id: laxmiShop.effectiveId,
+        name: laxmiShop.name,
+        address: laxmiShop.address,
+        rating: laxmiShop.rating,
+        hasRealRating: laxmiShop.hasRealRating,
+        description: laxmiShop.description,
+        amenities: laxmiShop.amenities ?? const [],
+        categories: laxmiShop.categories,
+        serves: laxmiShop.serves,
+        operatingHoursConfirmed: true,
+        weeklySchedule: confirmedWeeklySchedule,
+        activeServices: [s1, s2],
+        timezone: 'Asia/Kolkata',
+        timezoneConfirmed: true,
+      );
+
+      final repo = _FakeCatalogRepository(
+        () => catalog,
+        (shopId) async {
+          if (shopId != laxmiShop.effectiveId) {
+            throw StateError('Unexpected storefront request: $shopId');
+          }
+          return laxmiStorefront;
+        },
+      );
 
       final router = GoRouter(
         initialLocation: '/customer/home',
@@ -604,6 +661,17 @@ void main() {
               initialShopId: state.uri.queryParameters['shopId'] ??
                   state.uri.queryParameters['shop_id'],
             ),
+          ),
+          GoRoute(
+            path: AppRoutes.customerShopDetail,
+            builder: (context, state) {
+              final shopId = state.pathParameters['shopId'] ?? '';
+              final shopExtra = state.extra as ExploreShopItem?;
+              return CustomerShopDetailScreen(
+                shopId: shopId,
+                initialShop: shopExtra,
+              );
+            },
           ),
         ],
       );
@@ -631,18 +699,42 @@ void main() {
       await tester.tap(bookFinder);
       await tester.pumpAndSettle();
 
-      // Verify route was opened with real Supabase shopId
-      expect(router.routeInformationProvider.value.uri.toString(),
-          equals('/customer/explore?shopId=shop_6885ada9ddab'));
+      // Verify route was opened with real Supabase shopId on Customer Shop Detail
+      final detailFinder = find.byType(CustomerShopDetailScreen);
+      expect(detailFinder, findsOneWidget);
 
-      // Verify shop filter pill is shown
-      expect(find.text('Shop: Laxmi beauty parlour'), findsOneWidget);
+      final detailState = GoRouterState.of(
+        tester.element(detailFinder),
+      );
 
-      // Verify both active services for Laxmi beauty parlour are displayed
+      expect(
+        detailState.uri.toString(),
+        equals('/customer/shop/shop_6885ada9ddab'),
+      );
+      expect(
+        detailState.pathParameters['shopId'],
+        equals('shop_6885ada9ddab'),
+      );
+
+      // Verify that the detail screen displays Laxmi Beauty Parlour's shop information
+      expect(find.text('Laxmi beauty parlour'), findsWidgets);
+      expect(find.text('ashok vihar phase 2 gurgaon'), findsOneWidget);
+      expect(find.text('Location & Address'), findsOneWidget);
+
+      // Tap the primary "View Services & Book" action
+      final viewServicesFinder = find.text('View Services & Book');
+      await tester.ensureVisible(viewServicesFinder);
+      await tester.tap(viewServicesFinder);
+      await tester.pumpAndSettle();
+
+      // Verify ShopServicesModal opened
+      expect(find.byType(ShopServicesModal), findsOneWidget);
+
+      // Verify both active services for Laxmi beauty parlour are displayed in modal
       expect(find.text('Fruit Facial & Clean-up'), findsOneWidget);
       expect(find.text('Eyebrow Threading & Upper Lip'), findsOneWidget);
       expect(find.text('₹650'), findsOneWidget);
-      expect(find.text('₹100'), findsOneWidget);
+      expect(find.text('₹100'), findsWidgets);
       expect(find.text('45 mins'), findsOneWidget);
       expect(find.text('15 mins'), findsOneWidget);
 
@@ -890,7 +982,702 @@ void main() {
       final repo = container.read(customerCatalogRepositoryProvider);
       expect(repo, isA<SupabaseCustomerCatalogRepository>());
     });
+
+    test('SupabaseCustomerCatalogRepository throws ServerFailure on timeout without hanging', () async {
+      final hangingClient = _HangingCatalogSupabaseClient();
+      final repo = SupabaseCustomerCatalogRepository(
+        hangingClient,
+        requestTimeout: const Duration(milliseconds: 40),
+      );
+
+      expect(
+        () => repo.getCatalog(),
+        throwsA(
+          isA<ServerFailure>().having(
+            (f) => f.message,
+            'message',
+            contains('Connection timed out while loading shop catalog'),
+          ),
+        ),
+      );
+    });
+
+    test('SupabaseCustomerCatalogRepository wraps network errors in ServerFailure without swallowing', () async {
+      final errorClient = _ErrorCatalogSupabaseClient();
+      final repo = SupabaseCustomerCatalogRepository(errorClient);
+
+      expect(
+        () => repo.getCatalog(),
+        throwsA(
+          isA<ServerFailure>().having(
+            (f) => f.message,
+            'message',
+            contains('Failed to load shop catalog from server'),
+          ),
+        ),
+      );
+    });
+
+    test('supabaseConnectionStatusProvider resolves unconfigured immediately when uninitialized', () async {
+      final container = ProviderContainer(
+        overrides: [
+          isSupabaseInitializedProvider.overrideWithValue(false),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final status = await container.read(supabaseConnectionStatusProvider.future);
+      expect(status, equals(SupabaseConnectionStatus.unconfigured));
+    });
+
+    group('CustomerHomeScreen — Location Header & Address Selector Tests', () {
+      testWidgets('Location header renders active default address and never hardcoded Indiranagar', (tester) async {
+        final container = ProviderContainer(
+          overrides: [
+            isSupabaseInitializedProvider.overrideWithValue(false),
+            supabaseClientProvider.overrideWithValue(null),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: const CustomerHomeScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Default demo customer (Jerry) has Home in Gurugram
+        expect(find.text('Home • Gurugram'), findsOneWidget);
+        expect(find.text('Indiranagar, Bengaluru'), findsNothing);
+        expect(find.text('Find nearby shops and book your turn.'), findsOneWidget);
+      });
+
+      testWidgets('Location header renders Select Location when customer has no saved addresses', (tester) async {
+        final container = ProviderContainer(
+          overrides: [
+            isSupabaseInitializedProvider.overrideWithValue(false),
+            supabaseClientProvider.overrideWithValue(null),
+            customerAddressesProvider.overrideWith(() => _EmptyAddressesNotifier()),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: const CustomerHomeScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Select Location'), findsOneWidget);
+        expect(find.text('Indiranagar, Bengaluru'), findsNothing);
+      });
+
+      testWidgets('Location header dynamically updates when default address changes', (tester) async {
+        final dynamicNotifier = _DynamicAddressesNotifier([
+          CustomerAddress(
+            id: 'addr-1',
+            label: 'Home',
+            type: AddressLabelType.home,
+            recipientName: 'Jerry',
+            recipientPhone: '+91 98765 00001',
+            addressLine1: 'Block A, DLF Phase 1',
+            city: 'Gurugram',
+            state: 'Haryana',
+            postalCode: '122002',
+            isDefault: true,
+            createdAt: DateTime.now(),
+          ),
+          CustomerAddress(
+            id: 'addr-2',
+            label: 'Work',
+            type: AddressLabelType.work,
+            recipientName: 'Jerry',
+            recipientPhone: '+91 98765 00001',
+            addressLine1: 'Cyber Hub',
+            city: 'Delhi',
+            state: 'Delhi',
+            postalCode: '110001',
+            isDefault: false,
+            createdAt: DateTime.now(),
+          ),
+        ]);
+
+        final container = ProviderContainer(
+          overrides: [
+            isSupabaseInitializedProvider.overrideWithValue(false),
+            supabaseClientProvider.overrideWithValue(null),
+            customerAddressesProvider.overrideWith(() => dynamicNotifier),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: const CustomerHomeScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Home • Gurugram'), findsOneWidget);
+        expect(find.text('Work • Delhi'), findsNothing);
+
+        // Change default to Work
+        dynamicNotifier.switchDefault('addr-2');
+        await tester.pumpAndSettle();
+
+        expect(find.text('Work • Delhi'), findsOneWidget);
+        expect(find.text('Home • Gurugram'), findsNothing);
+      });
+
+      testWidgets('Tapping location selector navigates to /customer/profile/addresses', (tester) async {
+        final router = GoRouter(
+          initialLocation: '/customer/home',
+          routes: [
+            GoRoute(
+              path: '/customer/home',
+              builder: (context, state) => const CustomerHomeScreen(),
+            ),
+            GoRoute(
+              path: '/customer/profile/addresses',
+              builder: (context, state) => const Scaffold(body: Text('Customer Addresses Screen Mock')),
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp.router(
+              theme: AppTheme.lightTheme,
+              routerConfig: router,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Tap location selector
+        await tester.tap(find.text('Home • Gurugram'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Customer Addresses Screen Mock'), findsOneWidget);
+      });
+    });
+
+    group('CustomerHomeScreen — Location Loading & Error Tests', () {
+      testWidgets('Location header renders Loading location... while addresses are loading', (tester) async {
+        final container = ProviderContainer(
+          overrides: [
+            isSupabaseInitializedProvider.overrideWithValue(false),
+            supabaseClientProvider.overrideWithValue(null),
+            customerAddressesProvider.overrideWith(() => _LoadingAddressesNotifier()),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: const CustomerHomeScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Loading location...'), findsOneWidget);
+        expect(find.text('Select Location'), findsNothing);
+      });
+
+      testWidgets('Location header renders Location unavailable when address fetch fails with error', (tester) async {
+        final container = ProviderContainer(
+          overrides: [
+            isSupabaseInitializedProvider.overrideWithValue(false),
+            supabaseClientProvider.overrideWithValue(null),
+            customerAddressesProvider.overrideWith(() => _ErrorAddressesNotifier()),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: const CustomerHomeScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Location unavailable'), findsOneWidget);
+        expect(find.text('Select Location'), findsNothing);
+      });
+    });
+
+    group('CustomerHomeScreen — Active Turn Card Tests', () {
+      testWidgets('Cancelled and completed bookings never appear as an Active Turn', (tester) async {
+        final now = DateTime.now();
+        final cancelledBooking = ShopBooking(
+          id: 'bk-cancelled',
+          token: '#Q-88',
+          shopName: 'Urban Gents Barber',
+          customerName: 'Jerry',
+          customerPhone: '+91 98765 00001',
+          serviceName: 'Haircut',
+          serviceDurationMinutes: 30,
+          stylistName: 'Rahul',
+          scheduledTime: now.add(const Duration(hours: 1)),
+          bookingStatus: BookingLifecycleStatus.cancelled,
+          queueStatus: QueueLifecycleStatus.waiting,
+          originalPricePaise: 35000,
+          finalPricePaise: 35000,
+        );
+        final completedBooking = ShopBooking(
+          id: 'bk-completed',
+          token: '#Q-89',
+          shopName: 'Urban Gents Barber',
+          customerName: 'Jerry',
+          customerPhone: '+91 98765 00001',
+          serviceName: 'Beard Trim',
+          serviceDurationMinutes: 15,
+          stylistName: 'Rahul',
+          scheduledTime: now.subtract(const Duration(hours: 1)),
+          bookingStatus: BookingLifecycleStatus.completed,
+          queueStatus: QueueLifecycleStatus.inService,
+          originalPricePaise: 30000,
+          finalPricePaise: 30000,
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            isSupabaseInitializedProvider.overrideWithValue(false),
+            supabaseClientProvider.overrideWithValue(null),
+            customerBookingsProvider.overrideWith(() => _TestBookingsNotifier([cancelledBooking, completedBooking])),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: const CustomerHomeScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('ACTIVE TURN'), findsNothing);
+        expect(find.text('#Q-88'), findsNothing);
+        expect(find.text('#Q-89'), findsNothing);
+      });
+
+      testWidgets('An eligible in-service booking displays its actual token and shop name', (tester) async {
+        final now = DateTime.now();
+        final inServiceBooking = ShopBooking(
+          id: 'bk-inservice',
+          token: '#Q-42',
+          shopId: 'shop_6885ada9ddab',
+          shopName: 'Laxmi beauty parlour',
+          customerName: 'Jerry',
+          customerPhone: '+91 98765 00001',
+          serviceName: 'Hair Cut & Styling',
+          serviceDurationMinutes: 30,
+          stylistName: 'Priya',
+          scheduledTime: now,
+          bookingStatus: BookingLifecycleStatus.confirmed,
+          queueStatus: QueueLifecycleStatus.inService,
+          originalPricePaise: 40000,
+          finalPricePaise: 40000,
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            isSupabaseInitializedProvider.overrideWithValue(false),
+            supabaseClientProvider.overrideWithValue(null),
+            customerBookingsProvider.overrideWith(() => _TestBookingsNotifier([inServiceBooking])),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: const CustomerHomeScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('ACTIVE TURN'), findsOneWidget);
+        expect(find.text('#Q-42'), findsOneWidget);
+        expect(find.text('Laxmi beauty parlour'), findsWidgets);
+        expect(find.text('Serving Now'), findsOneWidget);
+        expect(find.text('In Service'), findsOneWidget);
+        expect(find.text('Hair Cut & Styling'), findsOneWidget);
+        expect(find.text('~30 mins'), findsOneWidget);
+      });
+
+      testWidgets('An unauthenticated customer does not see the Active Turn card', (tester) async {
+        final now = DateTime.now();
+        final activeBooking = ShopBooking(
+          id: 'bk-guest-active',
+          token: '#Q-10',
+          shopName: 'Urban Gents Barber',
+          customerName: 'Guest',
+          customerPhone: '+91 98765 00000',
+          serviceName: 'Haircut',
+          serviceDurationMinutes: 25,
+          stylistName: 'Rahul',
+          scheduledTime: now,
+          bookingStatus: BookingLifecycleStatus.confirmed,
+          queueStatus: QueueLifecycleStatus.inService,
+          originalPricePaise: 35000,
+          finalPricePaise: 35000,
+        );
+
+        const guestAuth = AuthState(
+          role: UserRole.customer,
+          userName: 'Guest',
+          shopName: '',
+          isAuthenticated: false,
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            isSupabaseInitializedProvider.overrideWithValue(false),
+            supabaseClientProvider.overrideWithValue(null),
+            authControllerProvider.overrideWith(() => _TestAuthController(guestAuth)),
+            customerBookingsProvider.overrideWith(() => _TestBookingsNotifier([activeBooking])),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: const CustomerHomeScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('ACTIVE TURN'), findsNothing);
+        expect(find.text('#Q-10'), findsNothing);
+      });
+
+      testWidgets('A real authenticated session does not display mock booking data', (tester) async {
+        final now = DateTime.now();
+        final mockBooking = ShopBooking(
+          id: 'conf-1',
+          token: '#Q-14',
+          shopName: 'Urban Gents Barber',
+          customerName: 'Jerry',
+          customerPhone: '+91 98765 00001',
+          serviceName: 'Haircut',
+          serviceDurationMinutes: 30,
+          stylistName: 'Rahul',
+          scheduledTime: now,
+          bookingStatus: BookingLifecycleStatus.confirmed,
+          queueStatus: QueueLifecycleStatus.inService,
+          originalPricePaise: 35000,
+          finalPricePaise: 35000,
+          isMockData: true,
+        );
+
+        const realAuth = AuthState(
+          role: UserRole.customer,
+          userName: 'Rajan',
+          shopName: '',
+          isAuthenticated: true,
+          userId: 'real-user-uuid-9988',
+          email: 'rajan@example.com',
+          phone: '+91 98765 43210',
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            isSupabaseInitializedProvider.overrideWithValue(false),
+            supabaseClientProvider.overrideWithValue(null),
+            authControllerProvider.overrideWith(() => _TestAuthController(realAuth)),
+            customerBookingsProvider.overrideWith(() => _TestBookingsNotifier([mockBooking])),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: const CustomerHomeScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('ACTIVE TURN'), findsNothing);
+        expect(find.text('#Q-14'), findsNothing);
+      });
+
+      testWidgets('An in-service booking takes priority over a waiting booking', (tester) async {
+        final now = DateTime.now();
+        final waitingBooking = ShopBooking(
+          id: 'bk-waiting',
+          token: '#Q-15',
+          shopName: 'Urban Gents Barber',
+          customerName: 'Jerry',
+          customerPhone: '+91 98765 00001',
+          serviceName: 'Waiting Cut',
+          serviceDurationMinutes: 20,
+          stylistName: 'Amit',
+          scheduledTime: now.subtract(const Duration(minutes: 10)),
+          checkInTime: now.subtract(const Duration(minutes: 10)),
+          bookingStatus: BookingLifecycleStatus.confirmed,
+          queueStatus: QueueLifecycleStatus.waiting,
+          originalPricePaise: 30000,
+          finalPricePaise: 30000,
+        );
+        final inServiceBooking = ShopBooking(
+          id: 'bk-serving',
+          token: '#Q-77',
+          shopName: 'Laxmi beauty parlour',
+          customerName: 'Jerry',
+          customerPhone: '+91 98765 00001',
+          serviceName: 'Serving Style',
+          serviceDurationMinutes: 45,
+          stylistName: 'Priya',
+          scheduledTime: now.add(const Duration(minutes: 10)),
+          bookingStatus: BookingLifecycleStatus.confirmed,
+          queueStatus: QueueLifecycleStatus.inService,
+          originalPricePaise: 55000,
+          finalPricePaise: 55000,
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            isSupabaseInitializedProvider.overrideWithValue(false),
+            supabaseClientProvider.overrideWithValue(null),
+            customerBookingsProvider.overrideWith(() => _TestBookingsNotifier([waitingBooking, inServiceBooking])),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: const CustomerHomeScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('ACTIVE TURN'), findsOneWidget);
+        expect(find.text('#Q-77'), findsOneWidget);
+        expect(find.text('Serving Now'), findsOneWidget);
+        expect(find.text('#Q-15'), findsNothing);
+      });
+    });
+
+    group('GlamBrandHeader — Compact Brand & Tagline Tests', () {
+      testWidgets('Compact brand header renders GlamQ and approved tagline when showTagline is true', (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: Scaffold(
+              appBar: PreferredSize(
+                preferredSize: const Size.fromHeight(kToolbarHeight),
+                child: AppBar(
+                  title: const GlamBrandHeader(isCompact: true, showTagline: true),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(GlamBrandHeader), findsOneWidget);
+        expect(find.text('—'), findsOneWidget);
+        expect(find.text(AppConstants.appTagline), findsOneWidget);
+      });
+
+      testWidgets('Compact brand header renders only GlamQ when showTagline is false', (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: Scaffold(
+              appBar: PreferredSize(
+                preferredSize: const Size.fromHeight(kToolbarHeight),
+                child: AppBar(
+                  title: const GlamBrandHeader(isCompact: true, showTagline: false),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(GlamBrandHeader), findsOneWidget);
+        expect(find.text('—'), findsNothing);
+        expect(find.text(AppConstants.appTagline), findsNothing);
+      });
+    });
   });
 }
 
+class _EmptyAddressesNotifier extends CustomerAddressesNotifier {
+  @override
+  List<CustomerAddress> build() => const [];
+}
+
+class _DynamicAddressesNotifier extends CustomerAddressesNotifier {
+  final List<CustomerAddress> initial;
+  _DynamicAddressesNotifier(this.initial);
+
+  @override
+  List<CustomerAddress> build() => initial;
+
+  void switchDefault(String id) {
+    state = state.map((a) => a.copyWith(isDefault: a.id == id)).toList();
+  }
+}
+
 class _FakeSupabaseClient extends Fake implements SupabaseClient {}
+
+class _HangingTransformBuilder<T> extends Fake implements PostgrestTransformBuilder<T>, Future<T> {
+  final Completer<T> _completer = Completer<T>();
+
+  @override
+  PostgrestTransformBuilder<T> order(String column, {bool ascending = false, bool nullsFirst = false, String? referencedTable}) {
+    return this;
+  }
+
+  @override
+  Future<R> then<R>(FutureOr<R> Function(T value) onValue, {Function? onError}) {
+    return _completer.future.then(onValue, onError: onError);
+  }
+
+  @override
+  Future<T> timeout(Duration timeLimit, {FutureOr<T> Function()? onTimeout}) {
+    return _completer.future.timeout(timeLimit, onTimeout: onTimeout);
+  }
+}
+
+class _HangingFilterBuilder<T> extends Fake implements PostgrestFilterBuilder<T>, Future<T> {
+  final _HangingTransformBuilder<T> _transform = _HangingTransformBuilder<T>();
+
+  @override
+  PostgrestFilterBuilder<T> eq(String column, Object value) => this;
+
+  @override
+  PostgrestTransformBuilder<T> order(String column, {bool ascending = false, bool nullsFirst = false, String? referencedTable}) {
+    return _transform;
+  }
+
+  @override
+  Future<R> then<R>(FutureOr<R> Function(T value) onValue, {Function? onError}) {
+    return _transform.then(onValue, onError: onError);
+  }
+
+  @override
+  Future<T> timeout(Duration timeLimit, {FutureOr<T> Function()? onTimeout}) {
+    return _transform.timeout(timeLimit, onTimeout: onTimeout);
+  }
+}
+
+class _HangingQueryBuilder extends Fake implements SupabaseQueryBuilder {
+  @override
+  PostgrestFilterBuilder<List<Map<String, dynamic>>> select([String columns = '*']) {
+    return _HangingFilterBuilder<List<Map<String, dynamic>>>();
+  }
+}
+
+class _HangingCatalogSupabaseClient extends Fake implements SupabaseClient {
+  @override
+  SupabaseQueryBuilder from(String table) {
+    return _HangingQueryBuilder();
+  }
+}
+
+class _ErrorFilterBuilder<T> extends Fake implements PostgrestFilterBuilder<T>, Future<T> {
+  @override
+  PostgrestFilterBuilder<T> eq(String column, Object value) => this;
+
+  @override
+  PostgrestTransformBuilder<T> order(String column, {bool ascending = false, bool nullsFirst = false, String? referencedTable}) {
+    throw Exception('SocketException: Connection refused to 127.0.0.1:54321');
+  }
+
+  @override
+  Future<R> then<R>(FutureOr<R> Function(T value) onValue, {Function? onError}) {
+    throw Exception('SocketException: Connection refused to 127.0.0.1:54321');
+  }
+}
+
+class _ErrorQueryBuilder extends Fake implements SupabaseQueryBuilder {
+  @override
+  PostgrestFilterBuilder<List<Map<String, dynamic>>> select([String columns = '*']) {
+    return _ErrorFilterBuilder<List<Map<String, dynamic>>>();
+  }
+}
+
+class _ErrorCatalogSupabaseClient extends Fake implements SupabaseClient {
+  @override
+  SupabaseQueryBuilder from(String table) {
+    return _ErrorQueryBuilder();
+  }
+}
+
+class _LoadingAddressesNotifier extends CustomerAddressesNotifier {
+  @override
+  List<CustomerAddress> build() => const [];
+
+  @override
+  bool get isLoading => true;
+}
+
+class _ErrorAddressesNotifier extends CustomerAddressesNotifier {
+  @override
+  List<CustomerAddress> build() => const [];
+
+  @override
+  String? get errorMessage => 'Failed to reach address service';
+}
+
+class _TestAuthController extends AuthController {
+  final AuthState _state;
+  _TestAuthController(this._state);
+
+  @override
+  AuthState build() => _state;
+}
+
+class _TestBookingsNotifier extends CustomerBookingsNotifier {
+  final List<ShopBooking> _bookings;
+  _TestBookingsNotifier(this._bookings);
+
+  @override
+  Future<List<ShopBooking>> build() async => _bookings;
+}
+

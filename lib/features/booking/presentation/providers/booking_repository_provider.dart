@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/services/supabase_service.dart';
 import '../../../auth/presentation/controllers/auth_controller.dart';
 import '../../../shop_owner/domain/models/shop_booking.dart';
+import '../../../shop_owner/domain/models/shop_schedule.dart';
 import '../../data/datasources/booking_remote_data_source.dart';
 import '../../data/repositories/mock_booking_repository.dart';
 import '../../data/repositories/supabase_booking_repository.dart';
@@ -113,6 +114,14 @@ class CustomerBookingsNotifier extends AsyncNotifier<List<ShopBooking>> {
     final current = state.asData?.value ?? [];
     state = AsyncValue.data([booking, ...current.where((b) => b.id != booking.id)]);
   }
+
+  /// Update an existing booking directly in the UI cache.
+  void updateBooking(ShopBooking updatedBooking) {
+    final current = state.asData?.value ?? [];
+    state = AsyncValue.data(
+      current.map((b) => b.id == updatedBooking.id ? updatedBooking : b).toList(),
+    );
+  }
 }
 
 /// Central Riverpod provider for customer bookings list.
@@ -120,3 +129,10 @@ final customerBookingsProvider =
     AsyncNotifierProvider<CustomerBookingsNotifier, List<ShopBooking>>(
   CustomerBookingsNotifier.new,
 );
+
+/// Riverpod family provider for fetching date-specific schedule overrides for a shop.
+final shopScheduleOverridesProvider =
+    FutureProvider.family<List<ShopScheduleOverride>, String>((ref, shopId) async {
+  final repository = ref.watch(bookingRepositoryProvider);
+  return repository.getShopScheduleOverrides(shopId: shopId);
+});

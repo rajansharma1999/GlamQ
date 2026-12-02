@@ -1,4 +1,5 @@
 import '../../../shop_owner/domain/models/shop_booking.dart';
+import '../../../shop_owner/domain/models/shop_schedule.dart';
 
 /// Abstract domain contract for booking persistence and query operations.
 ///
@@ -51,5 +52,39 @@ abstract class BookingRepository {
     required String bookingId,
     required BookingCancellationParty cancelledBy,
     String? reason,
+  });
+
+  /// Reschedule an eligible existing booking to a new future date and time.
+  ///
+  /// Enforces:
+  /// - Future appointment time validation.
+  /// - Status eligibility (pending or confirmed before queue check-in).
+  /// - Strict preservation of original booking ID, token, line items, and pricing.
+  Future<ShopBooking> rescheduleBooking({
+    required String bookingId,
+    required DateTime newScheduledTime,
+  });
+
+  /// Register a time slot block by a shop owner.
+  Future<void> blockTimeSlot({
+    required String shopId,
+    required BlockedTimeSlot slot,
+  });
+
+  /// Remove a previously registered blocked slot.
+  Future<void> unblockTimeSlot({
+    required String shopId,
+    required String slotId,
+    DateTime? startTime,
+  });
+
+  /// Retrieve all currently blocked time slots for a shop.
+  Future<List<BlockedTimeSlot>> getBlockedTimeSlots({
+    required String shopId,
+  });
+
+  /// Retrieve date-specific schedule overrides for a shop (closures or special opening hours).
+  Future<List<ShopScheduleOverride>> getShopScheduleOverrides({
+    required String shopId,
   });
 }

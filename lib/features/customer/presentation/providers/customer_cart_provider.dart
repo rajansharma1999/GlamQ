@@ -2,10 +2,14 @@ import 'dart:math' as math;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/failure.dart';
 import '../../../../core/services/supabase_service.dart';
+import '../../../../core/utils/scheduling_timezone_utils.dart';
 import '../../../booking/presentation/providers/booking_repository_provider.dart';
 import '../../../shop_owner/domain/models/shop_booking.dart';
+import '../../../shop_owner/domain/models/shop_schedule.dart';
 import '../../../shop_owner/presentation/providers/shop_owner_provider.dart';
 import '../../domain/models/customer_cart.dart';
+import '../../domain/models/shop_storefront_details.dart';
+import 'customer_shop_storefront_provider.dart';
 
 /// Result status when attempting to add a service to the cart.
 enum CartAddResult {
@@ -93,7 +97,11 @@ class CustomerCartNotifier extends Notifier<CustomerCart> {
 
   /// Update scheduled appointment time.
   void setScheduledTime(DateTime? time) {
-    state = state.copyWith(scheduledTime: time);
+    if (time == null) {
+      state = state.copyWith(clearScheduledTime: true);
+    } else {
+      state = state.copyWith(scheduledTime: time);
+    }
   }
 
   /// Clear the entire cart.
@@ -127,6 +135,7 @@ class CustomerCartNotifier extends Notifier<CustomerCart> {
   /// Guarantees:
   /// - Atomically persists booking and multi-service line items into Supabase.
   /// - Enforces server-authoritative calculations and single-shop constraint.
+  /// - Requires a valid, non-past appointment time (no silent defaults).
   /// - Stable idempotency key prevents duplicate booking creation on repeated submissions or retries.
   /// - Updates live shop-owner operational state and customer bookings cache.
   /// - Preserves cart and stable key without clearing if database write fails.
@@ -134,6 +143,7 @@ class CustomerCartNotifier extends Notifier<CustomerCart> {
     required String customerName,
     required String customerPhone,
     String? idempotencyKey,
+    DateTime? scheduledTime,
   }) async {
     if (state.isEmpty || state.shopName == null) return null;
 
@@ -141,9 +151,17 @@ class CustomerCartNotifier extends Notifier<CustomerCart> {
       return item.toBookingServiceItem(stylist: state.selectedStylist);
     }).toList();
 
-    final now = DateTime.now();
-    final scheduled = state.scheduledTime ??
-        DateTime(now.year, now.month, now.day, now.hour + 1, (now.minute / 15).ceil() * 15);
+    final scheduled = scheduledTime ?? state.scheduledTime;
+    if (scheduled == null) {
+      throw const ServerFailure(
+        message: 'Please select an appointment date and time before confirming your booking.',
+      );
+    }
+    if (scheduled.isBefore(DateTime.now())) {
+      throw const ServerFailure(
+        message: 'Selected appointment time is in the past. Please select an upcoming time.',
+      );
+    }
 
     final client = ref.read(supabaseClientProvider);
     final isInitialized = ref.read(isSupabaseInitializedProvider);
@@ -162,15 +180,100 @@ class CustomerCartNotifier extends Notifier<CustomerCart> {
     final stableKey = idempotencyKey ?? ensureCheckoutToken();
 
     final repository = ref.read(bookingRepositoryProvider);
+    final targetShopId = state.shopId ?? 'shop-1';
+
+    // 1. Validate shop storefront, operating hours confirmation, and timezone confirmation
+    ShopStorefrontDetails? storefront;
+    try {
+      storefront = await ref.read(customerShopStorefrontProvider(targetShopId).future);
+    } catch (_) {
+      // In case storefront provider cannot load details (e.g. offline fallback)
+    }
+
+    if (storefront != null) {
+      if (!storefront.operatingHoursConfirmed) {
+        throw const ServerFailure(
+          message: 'This shop has not confirmed its operating schedule. Bookings are temporarily unavailable.',
+        );
+      }
+      if (!storefront.timezoneConfirmed ||
+          storefront.timezone == null ||
+          !SchedulingTimezoneUtils.isValidIanaTimezone(storefront.timezone)) {
+        throw const ServerFailure(
+          message: 'This shop has not confirmed a valid timezone. Bookings are temporarily unavailable.',
+        );
+      }
+      if (storefront.weeklySchedule.length != 7) {
+        throw const ServerFailure(
+          message: 'This shop has an incomplete operating schedule. Bookings are temporarily unavailable.',
+        );
+      }
+      final daysPresent = storefront.weeklySchedule.map((h) => h.dayOfWeek).toSet();
+      for (int day = 0; day <= 6; day++) {
+        if (!daysPresent.contains(day)) {
+          throw const ServerFailure(
+            message: 'This shop has an incomplete operating schedule. Bookings are temporarily unavailable.',
+          );
+        }
+      }
+    }
+
+    final shopTimezone = SchedulingTimezoneUtils.resolveShopTimezone(storefront?.timezone);
+
+    // 2. Pre-validate schedule overrides (special hours and closures) & regular weekly schedule
+    try {
+      final overrides = await repository.getShopScheduleOverrides(shopId: targetShopId);
+      final overrideForDate = overrides.where((o) =>
+          o.overrideDate.year == scheduled.year &&
+          o.overrideDate.month == scheduled.month &&
+          o.overrideDate.day == scheduled.day).firstOrNull;
+
+      if (storefront != null && storefront.weeklySchedule.isNotEmpty) {
+        final dow = scheduled.weekday % 7; // Sunday = 0, Monday = 1, ..., Saturday = 6
+        final standardHour = storefront.weeklySchedule.where((h) => h.dayOfWeek == dow).firstOrNull;
+
+        if (overrideForDate == null && standardHour == null) {
+          throw ServerFailure(
+            message: 'Business operating schedule is incomplete for day $dow. Bookings are disabled until the full schedule is configured.',
+          );
+        }
+
+        final validationErr = ShopScheduleOverride.validateBookingTime(
+          scheduledTime: scheduled,
+          durationMinutes: state.combinedDurationMinutes,
+          override: overrideForDate,
+          isStandardDayClosed: standardHour?.isClosed ?? false,
+          standardOpeningTime: standardHour?.openingTime,
+          standardClosingTime: standardHour?.closingTime,
+        );
+        if (validationErr != null) {
+          throw ServerFailure(message: validationErr);
+        }
+      } else if (overrideForDate != null) {
+        final validationErr = overrideForDate.validateAppointmentWindow(
+          scheduledTime: scheduled,
+          durationMinutes: state.combinedDurationMinutes,
+        );
+        if (validationErr != null) {
+          throw ServerFailure(message: validationErr);
+        }
+      }
+    } catch (e) {
+      if (e is Failure) rethrow;
+      // If fetching overrides fails for network or offline reasons, defer to repository.createBooking
+    }
+
+    // 3. Convert shop-local wall-clock time to unambiguous UTC instant exactly once
+    final utcScheduled = SchedulingTimezoneUtils.toUtcInstant(scheduled, shopTimezone);
 
     final createdBooking = await repository.createBooking(
-      shopId: state.shopId ?? 'shop-1',
+      shopId: targetShopId,
       shopName: state.shopName!,
       shopAddress: state.shopAddress,
       customerName: effectiveName,
       customerPhone: effectivePhone,
       items: bookingItems,
-      scheduledTime: scheduled,
+      scheduledTime: utcScheduled,
       paymentMethod: state.paymentMethod,
       stylistName: state.selectedStylist,
       idempotencyKey: stableKey,
@@ -191,19 +294,23 @@ class CustomerCartNotifier extends Notifier<CustomerCart> {
     required String customerName,
     required String customerPhone,
     String? idempotencyKey,
+    DateTime? scheduledTime,
   }) {
     if (state.isEmpty || state.shopName == null) return null;
+
+    final scheduled = scheduledTime ?? state.scheduledTime;
+    if (scheduled == null || scheduled.isBefore(DateTime.now())) {
+      return null;
+    }
 
     final now = DateTime.now();
     final bookingItems = state.items.map((item) {
       return item.toBookingServiceItem(stylist: state.selectedStylist);
     }).toList();
 
-    final scheduled = state.scheduledTime ??
-        DateTime(now.year, now.month, now.day, now.hour + 1, (now.minute / 15).ceil() * 15);
-
     final bookingId = 'bk-${now.millisecondsSinceEpoch}';
     final token = '#Q-${(now.minute % 30 + 10).toString().padLeft(2, '0')}';
+    final utcScheduled = SchedulingTimezoneUtils.toUtcInstant(scheduled, 'Asia/Kolkata');
 
     final createdBooking = ShopBooking(
       id: bookingId,
@@ -217,8 +324,10 @@ class CustomerCartNotifier extends Notifier<CustomerCart> {
       serviceName: bookingItems.map((i) => i.serviceName).join(' + '),
       serviceDurationMinutes: state.combinedDurationMinutes,
       stylistName: state.selectedStylist ?? 'Assigned Stylist',
-      scheduledTime: scheduled,
-      bookingStatus: BookingLifecycleStatus.confirmed,
+      scheduledTime: utcScheduled,
+      timezone: 'Asia/Kolkata',
+      timezoneConfirmed: true,
+      bookingStatus: BookingLifecycleStatus.pending,
       queueStatus: QueueLifecycleStatus.notCheckedIn,
       checkInTime: null,
       originalPricePaise: state.grossServiceValuePaise,

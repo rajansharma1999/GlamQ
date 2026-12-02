@@ -2,10 +2,12 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../app/router.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../app/theme/app_radius.dart';
 import '../../../../app/theme/app_spacing.dart';
 import '../../../../app/theme/app_typography.dart';
+import '../../../../core/errors/failure.dart';
 import '../../../../core/utils/catalog_identifiers.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../shared/widgets/glam_button.dart';
@@ -16,6 +18,7 @@ import '../../domain/models/category_group.dart';
 import '../../domain/models/customer_cart.dart';
 import '../../domain/models/customer_catalog.dart';
 import '../providers/customer_catalog_provider.dart';
+import '../providers/customer_saved_shops_provider.dart';
 import '../widgets/shop_services_modal.dart';
 
 /// Customer Explore & Discovery Screen.
@@ -217,7 +220,7 @@ class _CustomerExploreScreenState extends ConsumerState<CustomerExploreScreen> {
                       ),
                       AppSpacing.gapVerticalXs,
                       Text(
-                        error.toString(),
+                        error is Failure ? error.message : error.toString().split('\n').first,
                         textAlign: TextAlign.center,
                         style: AppTypography.bodySmall(AppColors.textSecondary),
                       ),
@@ -935,6 +938,9 @@ class _CustomerExploreScreenState extends ConsumerState<CustomerExploreScreen> {
     required ExploreServiceItem? matchingService,
   }) {
     final isSpa = shop.group == 'SPA';
+    final isSaved = ref.watch(customerSavedShopsProvider).any(
+          (s) => s.effectiveId == shop.effectiveId || s.id == shop.id,
+        );
 
     return GlamCard(
       padding: const EdgeInsets.all(AppSpacing.md),
@@ -953,27 +959,67 @@ class _CustomerExploreScreenState extends ConsumerState<CustomerExploreScreen> {
                   ),
                 ),
               ),
-              AppSpacing.gapHorizontalSm,
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: AppColors.secondaryContainer,
-                  borderRadius: AppRadius.borderSmall,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.star, size: 14, color: AppColors.secondaryDark),
-                    AppSpacing.gapHorizontalXxs,
-                    Text(
-                      shop.rating,
-                      style: AppTypography.labelSmall(AppColors.secondaryDark).copyWith(
-                        fontWeight: FontWeight.bold,
+              AppSpacing.gapHorizontalXs,
+              InkWell(
+                onTap: () async {
+                  final wasSaved = isSaved;
+                  final success = await ref.read(customerSavedShopsProvider.notifier).toggleSave(shop);
+                  if (!mounted) return;
+                  if (success) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          wasSaved
+                              ? 'Removed "${shop.name}" from saved shops.'
+                              : 'Saved "${shop.name}" to favorites.',
+                        ),
+                        duration: const Duration(seconds: 1),
                       ),
-                    ),
-                  ],
+                    );
+                  } else {
+                    final err = ref.read(customerSavedShopsProvider.notifier).errorMessage ?? 'Failed to update favorites.';
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(err),
+                        backgroundColor: AppColors.error,
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
+                  }
+                },
+                borderRadius: AppRadius.borderSmall,
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                    isSaved ? Icons.favorite : Icons.favorite_border,
+                    size: 18,
+                    color: isSaved ? AppColors.error : AppColors.textSecondary,
+                  ),
                 ),
               ),
+              if (shop.hasRealRating) ...[
+                AppSpacing.gapHorizontalXs,
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppColors.secondaryContainer,
+                    borderRadius: AppRadius.borderSmall,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.star, size: 14, color: AppColors.secondaryDark),
+                      AppSpacing.gapHorizontalXxs,
+                      Text(
+                        shop.rating,
+                        style: AppTypography.labelSmall(AppColors.secondaryDark).copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
           AppSpacing.gapVerticalXxs,
@@ -983,7 +1029,7 @@ class _CustomerExploreScreenState extends ConsumerState<CustomerExploreScreen> {
             children: [
               Expanded(
                 child: Text(
-                  shop.categories.join(' · '),
+                  shop.categories.isNotEmpty ? shop.categories.join(' · ') : 'Service Partner',
                   style: AppTypography.labelSmall(AppColors.secondaryDark).copyWith(
                     fontWeight: FontWeight.w600,
                   ),
@@ -1155,6 +1201,13 @@ class _CustomerExploreScreenState extends ConsumerState<CustomerExploreScreen> {
       icon: Icon(actionIcon, size: 14),
       isFullWidth: context.isMobile,
       onPressed: () {
+        if (actionLabel == 'View Shop') {
+          context.push(
+            AppRoutes.customerShopDetailPath(shop.effectiveId),
+            extra: shop,
+          );
+          return;
+        }
         _openShopServicesModal(
           context,
           shop,
@@ -1190,7 +1243,8 @@ class _CustomerExploreScreenState extends ConsumerState<CustomerExploreScreen> {
         id: item.shopId,
         name: item.shopName,
         address: 'Indiranagar, Bangalore',
-        rating: '4.8',
+        rating: '0.0',
+        hasRealRating: false,
         group: item.group,
         categories: [item.category],
         availability: item.queueState,
@@ -1206,9 +1260,42 @@ class _CustomerExploreScreenState extends ConsumerState<CustomerExploreScreen> {
     ExploreShopItem shop, {
     String? preselectedServiceName,
   }) {
-    final shopServices = _currentServices
-        .where((s) => (s.shopId.isNotEmpty && s.shopId == shop.id) || s.shopName.toLowerCase() == shop.name.toLowerCase())
-        .map((s) {
+    final targetShopRawId = shop.id.trim();
+    final targetShopEffectiveId = shop.effectiveId.trim();
+    final targetShopName = shop.name.trim().toLowerCase();
+
+    final validServices = _currentServices.where((s) {
+      // 1. Basic service integrity: non-empty trimmed name and effectiveId
+      if (s.name.trim().isEmpty || s.effectiveId.trim().isEmpty) {
+        return false;
+      }
+
+      final serviceShopId = s.shopId.trim();
+
+      // 2. Authoritative ID matching: If service has a usable shopId, it MUST match the target shop.
+      // Conflicting non-empty shopId is strictly rejected and cannot bypass to shopName.
+      if (serviceShopId.isNotEmpty) {
+        final matchesRawId = targetShopRawId.isNotEmpty && serviceShopId == targetShopRawId;
+        final matchesEffectiveId = targetShopEffectiveId.isNotEmpty && serviceShopId == targetShopEffectiveId;
+        return matchesRawId || matchesEffectiveId;
+      }
+
+      // 3. Name fallback: Permitted ONLY when the service has no usable shopId.
+      final serviceShopName = s.shopName.trim().toLowerCase();
+      return targetShopName.isNotEmpty && serviceShopName == targetShopName;
+    }).toList();
+
+    if (validServices.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This shop has not added any bookable services yet.'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
+    final shopServices = validServices.map((s) {
       final numericString = s.price.replaceAll(RegExp(r'[^0-9]'), '');
       final rupees = int.tryParse(numericString) ?? 350;
       final durationMins =
@@ -1222,34 +1309,6 @@ class _CustomerExploreScreenState extends ConsumerState<CustomerExploreScreen> {
         description: s.description ?? ' • ',
       );
     }).toList();
-
-    if (shopServices.isEmpty) {
-      for (final sName in shop.servicesOffered) {
-        shopServices.add(
-          CustomerCartItem(
-            serviceId: CatalogIdentifiers.canonicalServiceId(shop.name, sName),
-            serviceName: sName,
-            pricePaise: 45000,
-            durationMinutes: 30,
-            category: shop.group,
-            description: 'Standard booking at ',
-          ),
-        );
-      }
-    }
-
-    if (shopServices.isEmpty) {
-      shopServices.add(
-        CustomerCartItem(
-          serviceId: CatalogIdentifiers.canonicalServiceId(shop.name, 'Standard'),
-          serviceName: 'Standard Consultation / Service',
-          pricePaise: 40000,
-          durationMinutes: 30,
-          category: shop.group,
-          description: 'Appointment slot at ',
-        ),
-      );
-    }
 
     String? preselectedId;
     if (preselectedServiceName != null) {
@@ -1267,7 +1326,7 @@ class _CustomerExploreScreenState extends ConsumerState<CustomerExploreScreen> {
       shopId: shop.effectiveId,
       shopName: shop.name,
       shopAddress: shop.address,
-      shopRating: shop.rating,
+      shopRating: '',
       availableServices: shopServices,
       preselectedServiceId: preselectedId,
     );

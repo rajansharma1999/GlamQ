@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../app/router.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../app/theme/app_radius.dart';
 import '../../../../app/theme/app_spacing.dart';
 import '../../../../app/theme/app_typography.dart';
+import '../../../../core/errors/failure.dart';
+import '../../../../core/utils/catalog_identifiers.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../shared/widgets/glam_brand_header.dart';
 import '../../../../shared/widgets/glam_button.dart';
@@ -12,9 +15,14 @@ import '../../../../shared/widgets/glam_card.dart';
 import '../../../../shared/widgets/glam_section_header.dart';
 import '../../../../shared/widgets/glam_status_chip.dart';
 import '../../../../shared/widgets/glam_text_field.dart';
+import '../../../auth/presentation/controllers/auth_controller.dart';
+import '../../../booking/presentation/providers/booking_repository_provider.dart';
+import '../../../shop_owner/domain/models/shop_booking.dart';
 import '../../domain/models/category_group.dart';
 import '../../domain/models/customer_catalog.dart';
 import '../providers/customer_catalog_provider.dart';
+import '../../domain/models/customer_address.dart';
+import '../providers/customer_address_provider.dart';
 
 /// Customer Home Screen — Primary Product Screen for GlamQ.
 ///
@@ -33,12 +41,49 @@ class CustomerHomeScreen extends ConsumerStatefulWidget {
 }
 
 class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
-  // Mock customer state: true when customer has an active turn in progress
-  bool _hasActiveTurn = true;
-
   @override
   Widget build(BuildContext context) {
+    final authState = ref.watch(authControllerProvider);
     final catalogAsync = ref.watch(customerCatalogProvider);
+    final bookingsAsync = ref.watch(customerBookingsProvider);
+    final allBookings = bookingsAsync.asData?.value ?? [];
+    final activeTurns = allBookings
+        .where((b) {
+          // Unauthenticated guests never have active turns
+          if (!authState.isAuthenticated) return false;
+          // Demo/mock bookings cannot be presented as real authenticated-user bookings
+          if (!authState.isMockSession && b.isMockData) return false;
+          // Cancelled and completed bookings must never appear as an Active Turn
+          if (b.bookingStatus == BookingLifecycleStatus.cancelled ||
+              b.bookingStatus == BookingLifecycleStatus.completed) {
+            return false;
+          }
+          return b.queueStatus == QueueLifecycleStatus.inService ||
+              b.queueStatus == QueueLifecycleStatus.waiting;
+        })
+        .toList();
+    activeTurns.sort((a, b) {
+      if (a.queueStatus == QueueLifecycleStatus.inService &&
+          b.queueStatus != QueueLifecycleStatus.inService) {
+        return -1;
+      }
+      if (b.queueStatus == QueueLifecycleStatus.inService &&
+          a.queueStatus != QueueLifecycleStatus.inService) {
+        return 1;
+      }
+      if (a.checkInTime != null && b.checkInTime != null) {
+        final cmp = a.checkInTime!.compareTo(b.checkInTime!);
+        if (cmp != 0) return cmp;
+      } else if (a.checkInTime != null) {
+        return -1;
+      } else if (b.checkInTime != null) {
+        return 1;
+      }
+      return a.scheduledTime.compareTo(b.scheduledTime);
+    });
+    final activeTurn = activeTurns.isNotEmpty ? activeTurns.first : null;
+    final catalog = catalogAsync.asData?.value;
+
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
@@ -48,16 +93,6 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
             icon: const Icon(Icons.notifications_none_outlined, color: AppColors.textInverse),
             tooltip: 'Notifications',
             onPressed: () {},
-          ),
-          // Subtle demo switcher to verify active turn vs empty state
-          IconButton(
-            icon: Icon(
-              _hasActiveTurn ? Icons.visibility_outlined : Icons.visibility_off_outlined,
-              color: AppColors.textInverse.withValues(alpha: 0.8),
-              size: 20,
-            ),
-            tooltip: _hasActiveTurn ? 'Demo: Toggle active turn off' : 'Demo: Toggle active turn on',
-            onPressed: () => setState(() => _hasActiveTurn = !_hasActiveTurn),
           ),
           IconButton(
             icon: const Icon(Icons.swap_horiz_outlined, color: AppColors.textInverse),
@@ -91,8 +126,8 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
                 AppSpacing.gapVerticalMd,
 
                 // 3. ACTIVE TURN CARD (Displayed ONLY when customer has an active turn)
-                if (_hasActiveTurn) ...[
-                  _buildActiveTurnCard(context),
+                if (activeTurn != null) ...[
+                  _buildActiveTurnCard(context, activeTurn, catalog),
                   AppSpacing.gapVerticalLg,
                 ],
 
@@ -128,43 +163,109 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
 
   /// Location header with GlamQ supporting phrase.
   Widget _buildLocationSection() {
-    return Row(
-      children: [
-        const Icon(Icons.location_on, size: 20, color: AppColors.primary),
-        AppSpacing.gapHorizontalXs,
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
+    final addresses = ref.watch(customerAddressesProvider);
+    final notifier = ref.read(customerAddressesProvider.notifier);
+
+    CustomerAddress? activeAddress;
+    if (addresses.isNotEmpty) {
+      activeAddress = addresses.firstWhere(
+        (a) => a.isDefault,
+        orElse: () => addresses.first,
+      );
+    }
+
+    String locationTitle;
+    if (activeAddress != null) {
+      if (activeAddress.label.isNotEmpty && activeAddress.city.isNotEmpty) {
+        locationTitle = '${activeAddress.label} • ${activeAddress.city}';
+      } else if (activeAddress.city.isNotEmpty) {
+        locationTitle = activeAddress.city;
+      } else if (activeAddress.addressLine1.isNotEmpty) {
+        locationTitle = activeAddress.addressLine1;
+      } else {
+        locationTitle = 'Saved Location';
+      }
+    } else if (notifier.isLoading) {
+      locationTitle = 'Loading location...';
+    } else if (notifier.errorMessage != null) {
+      locationTitle = 'Location unavailable';
+    } else {
+      locationTitle = 'Select Location';
+    }
+
+    return InkWell(
+      onTap: () => context.push(AppRoutes.customerAddresses),
+      borderRadius: AppRadius.borderMedium,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+        child: Row(
+          children: [
+            const Icon(Icons.location_on, size: 20, color: AppColors.primary),
+            AppSpacing.gapHorizontalXs,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Flexible(
-                    child: Text(
-                      'Indiranagar, Bengaluru',
-                      style: AppTypography.titleSmall(AppColors.textPrimary).copyWith(
-                        fontWeight: FontWeight.bold,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          locationTitle,
+                          style: AppTypography.titleSmall(AppColors.textPrimary).copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                      const Icon(Icons.keyboard_arrow_down, size: 18, color: AppColors.textSecondary),
+                    ],
                   ),
-                  const Icon(Icons.keyboard_arrow_down, size: 18, color: AppColors.textSecondary),
+                  Text(
+                    'Find nearby shops and book your turn.',
+                    style: AppTypography.caption(AppColors.textSecondary),
+                  ),
                 ],
               ),
-              Text(
-                'Find nearby shops and book your turn.',
-                style: AppTypography.caption(AppColors.textSecondary),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 
+  /// Authoritative shop name resolution matching CustomerBookingsScreen convention.
+  String _resolveShopName(ShopBooking booking, CustomerCatalog? catalog) {
+    if (catalog != null && booking.shopId.isNotEmpty) {
+      final matchedShop = catalog.shops.cast<ExploreShopItem?>().firstWhere(
+            (s) =>
+                s != null &&
+                (s.id == booking.shopId ||
+                    s.effectiveId == booking.shopId ||
+                    CatalogIdentifiers.canonicalShopId(s.name) ==
+                        CatalogIdentifiers.canonicalShopId(booking.shopId)),
+            orElse: () => null,
+          );
+      if (matchedShop != null && matchedShop.name.trim().isNotEmpty) {
+        return matchedShop.name;
+      }
+    }
+    if (booking.shopName.isNotEmpty) {
+      return booking.shopName;
+    }
+    return 'Partner Business';
+  }
+
   /// Live Active Turn Card — Communicates GlamQ's core value proposition.
-  Widget _buildActiveTurnCard(BuildContext context) {
+  Widget _buildActiveTurnCard(
+    BuildContext context,
+    ShopBooking activeTurn,
+    CustomerCatalog? catalog,
+  ) {
+    final isInService = activeTurn.queueStatus == QueueLifecycleStatus.inService;
+    final resolvedShopName = _resolveShopName(activeTurn, catalog);
+
     return GlamCard(
       borderColor: AppColors.secondary.withValues(alpha: 0.5),
       color: AppColors.secondaryContainer.withValues(alpha: 0.2),
@@ -202,7 +303,7 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
                     ),
                     AppSpacing.gapVerticalXxs,
                     Text(
-                      'Urban Gents Barber',
+                      resolvedShopName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: AppTypography.titleMedium(AppColors.textPrimary).copyWith(
@@ -212,16 +313,16 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
                   ],
                 ),
               ),
-              const GlamStatusChip(
-                label: 'In Queue',
-                variant: GlamStatusVariant.warning,
-                icon: Icons.hourglass_top_outlined,
+              GlamStatusChip(
+                label: isInService ? 'In Service' : 'In Queue',
+                variant: isInService ? GlamStatusVariant.info : GlamStatusVariant.warning,
+                icon: isInService ? Icons.content_cut : Icons.hourglass_top_outlined,
               ),
             ],
           ),
           const Divider(height: AppSpacing.md),
 
-          // Core Turn Tokens: YOUR TURN vs SERVING NOW
+          // Core Turn Tokens: YOUR TURN vs STATUS
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.end,
@@ -237,7 +338,7 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
                     ),
                   ),
                   Text(
-                    '#Q-14',
+                    activeTurn.token,
                     style: AppTypography.displayMedium(AppColors.primary).copyWith(
                       fontWeight: FontWeight.w900,
                       height: 1.1,
@@ -249,15 +350,15 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Text(
-                    'SERVING NOW',
+                    'STATUS',
                     style: AppTypography.labelSmall(AppColors.textSecondary).copyWith(
                       letterSpacing: 0.8,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                   Text(
-                    '#Q-11',
-                    style: AppTypography.headlineLarge(AppColors.secondaryDark).copyWith(
+                    isInService ? 'Serving Now' : 'Up Next',
+                    style: AppTypography.headlineMedium(AppColors.secondaryDark).copyWith(
                       fontWeight: FontWeight.w800,
                       height: 1.1,
                     ),
@@ -276,32 +377,35 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
               borderRadius: AppRadius.borderMedium,
               border: Border.all(color: AppColors.border),
             ),
-            child: Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.xs,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.people_outline, color: AppColors.primary, size: 16),
-                    AppSpacing.gapHorizontalXxs,
-                    Text(
-                      '3 customers ahead',
-                      style: AppTypography.bodySmall(AppColors.textPrimary).copyWith(
-                        fontWeight: FontWeight.w600,
+                Expanded(
+                  child: Row(
+                    children: [
+                      const Icon(Icons.content_cut_outlined, color: AppColors.primary, size: 16),
+                      AppSpacing.gapHorizontalXxs,
+                      Expanded(
+                        child: Text(
+                          activeTurn.serviceName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.bodySmall(AppColors.textPrimary).copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
+                AppSpacing.gapHorizontalSm,
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     const Icon(Icons.timer_outlined, color: AppColors.secondary, size: 16),
                     AppSpacing.gapHorizontalXxs,
                     Text(
-                      '~15 mins',
+                      '~${activeTurn.totalDurationMinutes} mins',
                       style: AppTypography.labelMedium(AppColors.secondaryDark).copyWith(
                         fontWeight: FontWeight.bold,
                       ),
@@ -428,7 +532,7 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
         for (final shop in previewShops) {
           final subtitle = shop.categories.isNotEmpty
               ? shop.categories.join(' • ')
-              : (shop.address.isNotEmpty ? shop.address : 'Salon & Care');
+              : (shop.address.isNotEmpty ? shop.address : 'Service Partner');
 
           widgets.add(
             Padding(
@@ -437,14 +541,16 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
                 context,
                 name: shop.name,
                 rating: shop.rating,
+                hasRealRating: shop.hasRealRating,
                 categoryDistance: subtitle,
                 availability: shop.availability,
                 queueStatusLabel: catalog.isMockData ? 'Live Queue:' : 'Appointments:',
                 queueStatusValue: catalog.isMockData
                     ? shop.queueInfo
                     : (shop.queueInfo.isNotEmpty ? shop.queueInfo : 'Slots Available'),
-                onTap: () => context.go(
-                  '/customer/explore?shopId=${Uri.encodeComponent(shop.effectiveId)}',
+                onTap: () => context.push(
+                  AppRoutes.customerShopDetailPath(shop.effectiveId),
+                  extra: shop,
                 ),
               ),
             ),
@@ -478,27 +584,31 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
           ),
         ),
       ],
-      error: (err, stack) => [
-        GlamCard(
-          padding: AppSpacing.paddingAllMd,
-          child: Column(
-            children: [
-              const Icon(Icons.error_outline, size: 32, color: AppColors.error),
-              AppSpacing.gapVerticalXs,
-              Text(
-                'Unable to load shops right now.',
-                style: AppTypography.bodySmall(AppColors.textSecondary),
-              ),
-              AppSpacing.gapVerticalSm,
-              TextButton.icon(
-                onPressed: () => ref.refresh(customerCatalogProvider),
-                icon: const Icon(Icons.refresh, size: 16),
-                label: const Text('Retry'),
-              ),
-            ],
+      error: (err, stack) {
+        final message = err is Failure ? err.message : 'Unable to load shops right now.';
+        return [
+          GlamCard(
+            padding: AppSpacing.paddingAllMd,
+            child: Column(
+              children: [
+                const Icon(Icons.error_outline, size: 32, color: AppColors.error),
+                AppSpacing.gapVerticalXs,
+                Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: AppTypography.bodySmall(AppColors.textSecondary),
+                ),
+                AppSpacing.gapVerticalSm,
+                TextButton.icon(
+                  onPressed: () => ref.refresh(customerCatalogProvider),
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: const Text('Retry'),
+                ),
+              ],
+            ),
           ),
-        ),
-      ],
+        ];
+      },
     );
   }
 
@@ -513,6 +623,7 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
     BuildContext context, {
     required String name,
     required String rating,
+    bool hasRealRating = false,
     required String categoryDistance,
     required String availability,
     String? queueStatusLabel,
@@ -555,26 +666,27 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
                   ],
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: AppColors.secondaryContainer,
-                  borderRadius: AppRadius.borderSmall,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.star, size: 14, color: AppColors.secondaryDark),
-                    AppSpacing.gapHorizontalXxs,
-                    Text(
-                      rating,
-                      style: AppTypography.labelSmall(AppColors.secondaryDark).copyWith(
-                        fontWeight: FontWeight.bold,
+              if (hasRealRating)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppColors.secondaryContainer,
+                    borderRadius: AppRadius.borderSmall,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.star, size: 14, color: AppColors.secondaryDark),
+                      AppSpacing.gapHorizontalXxs,
+                      Text(
+                        rating,
+                        style: AppTypography.labelSmall(AppColors.secondaryDark).copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
             ],
           ),
           AppSpacing.gapVerticalSm,

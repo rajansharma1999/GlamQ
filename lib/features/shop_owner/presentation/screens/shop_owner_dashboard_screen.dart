@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../app/router.dart';
 import '../../../../app/theme/app_colors.dart';
 import '../../../../app/theme/app_radius.dart';
 import '../../../../app/theme/app_spacing.dart';
 import '../../../../app/theme/app_typography.dart';
 import '../../../../core/constants/app_constants.dart';
 import '../../../../core/utils/responsive.dart';
+import '../../../../core/utils/scheduling_timezone_utils.dart';
 import '../../../../shared/widgets/glam_button.dart';
 import '../../../../shared/widgets/glam_card.dart';
 import '../../../../shared/widgets/glam_empty_state.dart';
@@ -157,6 +159,14 @@ class ShopOwnerDashboardScreen extends ConsumerWidget {
                             ),
                           ),
                         ],
+                        if (!state.timezoneConfirmed) ...[
+                          AppSpacing.gapVerticalSm,
+                          _buildTimezoneConfirmationBanner(context, ref, state),
+                        ],
+                        if (!state.operatingHoursConfirmed) ...[
+                          AppSpacing.gapVerticalSm,
+                          _buildOperatingHoursConfirmationBanner(context, ref, state),
+                        ],
                       ],
                     );
                   },
@@ -231,7 +241,7 @@ class ShopOwnerDashboardScreen extends ConsumerWidget {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Text(
-                            'NET SHOP EARNINGS',
+                            'ESTIMATED SHOP EARNINGS',
                             style: AppTypography.labelSmall(AppColors.primaryDark).copyWith(
                               fontWeight: FontWeight.bold,
                               letterSpacing: 0.5,
@@ -249,6 +259,11 @@ class ShopOwnerDashboardScreen extends ConsumerWidget {
                         style: AppTypography.displayMedium(AppColors.primary).copyWith(
                           fontWeight: FontWeight.bold,
                         ),
+                      ),
+                      AppSpacing.gapVerticalXxs,
+                      Text(
+                        'Booking-based estimate only. Not a verified bank balance.',
+                        style: AppTypography.caption(AppColors.textDisabled),
                       ),
                       AppSpacing.gapVerticalXs,
                       const Divider(height: 1),
@@ -270,9 +285,13 @@ class ShopOwnerDashboardScreen extends ConsumerWidget {
                           isNegative: true,
                         ),
                       _buildSummaryLine(
-                        'Platform Fees (₹${(earnings.platformFeePerBookingPaise / 100).toInt()} × ${earnings.completedBookingsCount} bookings)',
-                        '-${earnings.platformFeesFormatted}',
-                        isNegative: true,
+                        earnings.totalPlatformFeesPaise > 0
+                            ? 'Platform Fees (Recorded)'
+                            : 'Platform Fees (Recorded: ₹0)',
+                        earnings.totalPlatformFeesPaise > 0
+                            ? '-${earnings.platformFeesFormatted}'
+                            : '₹0',
+                        isNegative: earnings.totalPlatformFeesPaise > 0,
                       ),
                       if (earnings.cancellationFeesPaise > 0) ...[
                         AppSpacing.gapVerticalXxs,
@@ -288,7 +307,7 @@ class ShopOwnerDashboardScreen extends ConsumerWidget {
                               AppSpacing.gapHorizontalXxs,
                               Expanded(
                                 child: Text(
-                                  'Cancellation Fee: ${earnings.cancellationFeesFormatted} assessed (${earnings.cancellationFeesCount} eligible) • Retained by GlamQ',
+                                  'Cancellation Fee Estimate: ${earnings.cancellationFeesFormatted} (${earnings.cancellationFeesCount} eligible) • Policy candidate (uncollected)',
                                   style: AppTypography.caption(AppColors.textSecondary),
                                 ),
                               ),
@@ -743,16 +762,16 @@ class ShopOwnerDashboardScreen extends ConsumerWidget {
             Text('Complete service for Token ${booking.token} (${booking.customerName})?'),
             AppSpacing.gapVerticalSm,
             Text(
-              'Gross Revenue: ${booking.finalPriceFormatted}',
+              'Booking Value: ${booking.finalPriceFormatted}',
               style: AppTypography.bodySmall(AppColors.textPrimary).copyWith(fontWeight: FontWeight.bold),
             ),
             Text(
-              'GlamQ Platform Fee: ${AppConstants.currencySymbol}${AppConstants.initialPlatformFee.toInt()}',
+              'Platform Fee (Fallback Estimate): ${AppConstants.currencySymbol}${AppConstants.initialPlatformFee.toInt()}',
               style: AppTypography.bodySmall(AppColors.secondaryDark),
             ),
             AppSpacing.gapVerticalXs,
             Text(
-              'This will finalize the financial record and increment completed bookings.',
+              'This marks the service completed. The customer settles payment directly at your counter.',
               style: AppTypography.caption(AppColors.textSecondary),
             ),
           ],
@@ -787,6 +806,203 @@ class ShopOwnerDashboardScreen extends ConsumerWidget {
             child: const Text('Confirm Completion'),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildTimezoneConfirmationBanner(
+    BuildContext context,
+    WidgetRef ref,
+    ShopOwnerState state,
+  ) {
+    return Container(
+      padding: AppSpacing.paddingAllMd,
+      decoration: BoxDecoration(
+        color: AppColors.warning.withValues(alpha: 0.1),
+        borderRadius: AppRadius.borderMedium,
+        border: Border.all(color: AppColors.warning.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.warning_amber_rounded, color: AppColors.warning, size: 24),
+              AppSpacing.gapHorizontalSm,
+              Expanded(
+                child: Text(
+                  'Action Required: Confirm Salon Timezone',
+                  style: AppTypography.titleSmall(AppColors.textPrimary).copyWith(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          AppSpacing.gapVerticalXs,
+          Text(
+            'Current default: ${state.timezone}. Customer appointment scheduling is paused until you confirm this matches your physical salon location.',
+            style: AppTypography.bodySmall(AppColors.textSecondary),
+          ),
+          AppSpacing.gapVerticalSm,
+          Align(
+            alignment: Alignment.centerRight,
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.warning,
+                foregroundColor: AppColors.textInverse,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                shape: RoundedRectangleBorder(borderRadius: AppRadius.borderSmall),
+              ),
+              icon: const Icon(Icons.check_circle_outline, size: 18),
+              label: const Text('Confirm Timezone'),
+              onPressed: () => _showTimezoneConfirmationDialog(context, ref, state),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOperatingHoursConfirmationBanner(
+    BuildContext context,
+    WidgetRef ref,
+    ShopOwnerState state,
+  ) {
+    return Container(
+      padding: AppSpacing.paddingAllMd,
+      decoration: BoxDecoration(
+        color: AppColors.warning.withValues(alpha: 0.1),
+        borderRadius: AppRadius.borderMedium,
+        border: Border.all(color: AppColors.warning.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.access_time_outlined, color: AppColors.warning, size: 24),
+              AppSpacing.gapHorizontalSm,
+              Expanded(
+                child: Text(
+                  'Operating Hours Not Confirmed',
+                  style: AppTypography.titleSmall(AppColors.textPrimary).copyWith(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          AppSpacing.gapVerticalXs,
+          Text(
+            'Customer appointment bookings are paused until you set and confirm your 7-day weekly schedule.',
+            style: AppTypography.bodySmall(AppColors.textSecondary),
+          ),
+          AppSpacing.gapVerticalSm,
+          Align(
+            alignment: Alignment.centerRight,
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.warning,
+                foregroundColor: AppColors.textInverse,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                shape: RoundedRectangleBorder(borderRadius: AppRadius.borderSmall),
+              ),
+              icon: const Icon(Icons.edit_calendar_outlined, size: 18),
+              label: const Text('Configure Weekly Hours'),
+              onPressed: () => context.push(AppRoutes.shopOwnerOperatingHours),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showTimezoneConfirmationDialog(
+    BuildContext context,
+    WidgetRef ref,
+    ShopOwnerState state,
+  ) {
+    String selectedTimezone = state.timezone;
+    final supportedTimezones = [
+      'Asia/Kolkata',
+      'Asia/Dubai',
+      'Asia/Singapore',
+      'Europe/London',
+      'America/New_York',
+      'Australia/Sydney',
+      'UTC',
+    ];
+
+    showDialog(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setState) {
+          final localPreview = SchedulingTimezoneUtils.toShopLocalTime(DateTime.now().toUtc(), selectedTimezone);
+          final formattedTime = '${localPreview.hour.toString().padLeft(2, '0')}:${localPreview.minute.toString().padLeft(2, '0')}';
+
+          return AlertDialog(
+            title: const Text('Confirm Salon Timezone'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Select your salon\'s physical location timezone. Customer appointment slots and daily queue tokens are calculated based on this setting.',
+                  style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                ),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<String>(
+                  initialValue: supportedTimezones.contains(selectedTimezone) ? selectedTimezone : 'Asia/Kolkata',
+                  decoration: const InputDecoration(
+                    labelText: 'IANA Timezone',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: supportedTimezones.map((tz) {
+                    return DropdownMenuItem(
+                      value: tz,
+                      child: Text(tz),
+                    );
+                  }).toList(),
+                  onChanged: (val) {
+                    if (val != null) {
+                      setState(() => selectedTimezone = val);
+                    }
+                  },
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.access_time, size: 20, color: AppColors.primary),
+                      const SizedBox(width: 8),
+                      Text('Current salon time: $formattedTime ($selectedTimezone)'),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogCtx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  await ref.read(shopOwnerProvider.notifier).confirmShopTimezone(selectedTimezone);
+                  if (dialogCtx.mounted) {
+                    Navigator.pop(dialogCtx);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Timezone confirmed as $selectedTimezone. Scheduling active.')),
+                    );
+                  }
+                },
+                child: const Text('Confirm & Activate'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

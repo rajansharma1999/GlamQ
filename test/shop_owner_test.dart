@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:glamq/app/app.dart';
 import 'package:glamq/app/router.dart';
 import 'package:glamq/core/constants/app_constants.dart';
+import 'package:glamq/app/theme/app_colors.dart';
 import 'package:glamq/features/auth/presentation/controllers/auth_controller.dart';
 import 'package:glamq/features/shop_owner/domain/models/shop_booking.dart';
 import 'package:glamq/features/shop_owner/domain/models/shop_earnings.dart';
@@ -109,6 +110,7 @@ void main() {
           scheduledTime: now,
           bookingStatus: BookingLifecycleStatus.completed,
           queueStatus: QueueLifecycleStatus.completed,
+          serviceEndTime: now,
           originalPricePaise: 50000,
           finalPricePaise: 50000,
           paymentMethod: PaymentCollectionMethod.directToShop,
@@ -125,6 +127,7 @@ void main() {
           scheduledTime: now,
           bookingStatus: BookingLifecycleStatus.completed,
           queueStatus: QueueLifecycleStatus.completed,
+          serviceEndTime: now,
           originalPricePaise: 60000,
           finalPricePaise: 60000,
           paymentMethod: PaymentCollectionMethod.glamQCollected,
@@ -204,6 +207,7 @@ void main() {
         scheduledTime: now,
         bookingStatus: BookingLifecycleStatus.completed,
         queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: now,
         originalPricePaise: 50000,
         finalPricePaise: 50000,
         refundPaise: 50000, // Full refund
@@ -259,7 +263,7 @@ void main() {
       expect(duplicateAttempt, isFalse);
     });
 
-    test('Slot blocking toggles correctly and prevents conflicts', () {
+    test('Slot blocking toggles correctly and prevents conflicts', () async {
       final container = ProviderContainer();
       addTearDown(container.dispose);
 
@@ -267,13 +271,13 @@ void main() {
       final testTime = DateTime(2026, 10, 10, 18, 30);
 
       // Toggle block on slot
-      notifier.toggleBlockSlot(testTime, 30, reason: 'Maintenance');
+      await notifier.toggleBlockSlot(testTime, 30, reason: 'Maintenance');
       var state = container.read(shopOwnerProvider);
       expect(state.blockedSlots.length, equals(1));
       expect(state.blockedSlots.first.reason, equals('Maintenance'));
 
       // Toggle again to unblock
-      notifier.toggleBlockSlot(testTime, 30);
+      await notifier.toggleBlockSlot(testTime, 30);
       state = container.read(shopOwnerProvider);
       expect(state.blockedSlots.isEmpty, isTrue);
     });
@@ -458,6 +462,392 @@ void main() {
         equals('/auth?role=shop_owner'),
       );
       expect(find.text('Shop Owner Partner Sign In'), findsOneWidget);
+    });
+  });
+
+  group('Shop Owner Accounting & Date Consistency (Phase 1 Regression Tests)', () {
+    final fixedNow = DateTime(2026, 10, 19, 14, 0); // Deterministic test reference date
+
+    test('1. A booking scheduled on an earlier date but completed today is included in today metrics and earnings', () {
+      final earlierScheduledCompletedToday = ShopBooking(
+        id: 'bk-earlier-comp-today',
+        token: '#Q-E1',
+        customerName: 'Earlier Scheduled',
+        customerPhone: '+91 99999 11111',
+        serviceName: 'Haircut',
+        serviceDurationMinutes: 30,
+        stylistName: 'Stylist 1',
+        scheduledTime: DateTime(2026, 10, 17, 10, 0), // 2 days earlier
+        bookingStatus: BookingLifecycleStatus.completed,
+        queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: DateTime(2026, 10, 19, 11, 0), // Completed TODAY
+        originalPricePaise: 40000,
+        finalPricePaise: 40000,
+        platformFeePaise: 800,
+      );
+
+      final summary = ShopEarningsSummary.fromBookings(
+        bookings: [earlierScheduledCompletedToday],
+        dateFilter: EarningsDateFilter.today,
+        referenceDate: fixedNow,
+      );
+
+      expect(summary.completedBookingsCount, equals(1));
+      expect(summary.grossServiceValuePaise, equals(40000));
+      expect(summary.totalPlatformFeesPaise, equals(800));
+      expect(summary.netShopEarningsPaise, equals(39200));
+    });
+
+    test('2. A booking scheduled today but completed on a different day is filtered according to completion-date semantics', () {
+      final scheduledTodayCompletedTomorrow = ShopBooking(
+        id: 'bk-today-comp-tomorrow',
+        token: '#Q-T1',
+        customerName: 'Scheduled Today',
+        customerPhone: '+91 99999 22222',
+        serviceName: 'Beard Trim',
+        serviceDurationMinutes: 20,
+        stylistName: 'Stylist 2',
+        scheduledTime: DateTime(2026, 10, 19, 16, 0), // Scheduled today
+        bookingStatus: BookingLifecycleStatus.completed,
+        queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: DateTime(2026, 10, 20, 9, 30), // Completed TOMORROW
+        originalPricePaise: 30000,
+        finalPricePaise: 30000,
+        platformFeePaise: 800,
+      );
+
+      final todaySummary = ShopEarningsSummary.fromBookings(
+        bookings: [scheduledTodayCompletedTomorrow],
+        dateFilter: EarningsDateFilter.today,
+        referenceDate: fixedNow,
+      );
+      expect(todaySummary.completedBookingsCount, equals(0),
+          reason: 'Service was completed tomorrow, so not completed today');
+
+      final allTimeSummary = ShopEarningsSummary.fromBookings(
+        bookings: [scheduledTodayCompletedTomorrow],
+        dateFilter: EarningsDateFilter.all,
+        referenceDate: fixedNow,
+      );
+      expect(allTimeSummary.completedBookingsCount, equals(1));
+    });
+
+    test('3. Completed bookings from two days ago are excluded from today metrics but included in All Time', () {
+      final twoDaysAgoCompleted = ShopBooking(
+        id: 'bk-two-days-ago',
+        token: '#Q-2D',
+        customerName: 'Past Customer',
+        customerPhone: '+91 99999 33333',
+        serviceName: 'Hair Color',
+        serviceDurationMinutes: 60,
+        stylistName: 'Stylist 1',
+        scheduledTime: DateTime(2026, 10, 17, 10, 0),
+        bookingStatus: BookingLifecycleStatus.completed,
+        queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: DateTime(2026, 10, 17, 11, 0), // Completed 2 days ago
+        originalPricePaise: 120000,
+        finalPricePaise: 120000,
+        platformFeePaise: 800,
+      );
+
+      final todaySummary = ShopEarningsSummary.fromBookings(
+        bookings: [twoDaysAgoCompleted],
+        dateFilter: EarningsDateFilter.today,
+        referenceDate: fixedNow,
+      );
+      expect(todaySummary.completedBookingsCount, equals(0));
+
+      final allTimeSummary = ShopEarningsSummary.fromBookings(
+        bookings: [twoDaysAgoCompleted],
+        dateFilter: EarningsDateFilter.all,
+        referenceDate: fixedNow,
+      );
+      expect(allTimeSummary.completedBookingsCount, equals(1));
+      expect(allTimeSummary.grossCompletedRevenuePaise, equals(120000));
+    });
+
+    test('4. Pending and cancelled bookings are not included in completed earnings', () {
+      final pendingBooking = ShopBooking(
+        id: 'bk-pending',
+        token: '#Q-P1',
+        customerName: 'Pending Cust',
+        customerPhone: '+91 99999 44444',
+        serviceName: 'Haircut',
+        serviceDurationMinutes: 30,
+        stylistName: 'Stylist 1',
+        scheduledTime: fixedNow,
+        bookingStatus: BookingLifecycleStatus.pending,
+        queueStatus: QueueLifecycleStatus.notCheckedIn,
+        originalPricePaise: 50000,
+        finalPricePaise: 50000,
+      );
+
+      final cancelledBooking = ShopBooking(
+        id: 'bk-cancelled',
+        token: '#Q-C1',
+        customerName: 'Cancelled Cust',
+        customerPhone: '+91 99999 55555',
+        serviceName: 'Facial',
+        serviceDurationMinutes: 45,
+        stylistName: 'Stylist 2',
+        scheduledTime: fixedNow,
+        bookingStatus: BookingLifecycleStatus.cancelled,
+        queueStatus: QueueLifecycleStatus.cancelled,
+        originalPricePaise: 70000,
+        finalPricePaise: 70000,
+      );
+
+      final summary = ShopEarningsSummary.fromBookings(
+        bookings: [pendingBooking, cancelledBooking],
+        dateFilter: EarningsDateFilter.all,
+        referenceDate: fixedNow,
+      );
+
+      expect(summary.completedBookingsCount, equals(0));
+      expect(summary.grossCompletedRevenuePaise, equals(0));
+      expect(summary.totalPlatformFeesPaise, equals(0));
+      expect(summary.netShopEarningsPaise, equals(0));
+    });
+
+    test('5. A missing completion timestamp is not incorrectly treated as completed today', () {
+      final missingCompletionTimeBooking = ShopBooking(
+        id: 'bk-missing-completion',
+        token: '#Q-M1',
+        customerName: 'Missing Time Customer',
+        customerPhone: '+91 99999 66666',
+        serviceName: 'Pedicure',
+        serviceDurationMinutes: 40,
+        stylistName: 'Stylist 2',
+        scheduledTime: fixedNow,
+        bookingStatus: BookingLifecycleStatus.completed,
+        queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: null, // Explicitly NULL completion timestamp
+        originalPricePaise: 60000,
+        finalPricePaise: 60000,
+        platformFeePaise: 800,
+      );
+
+      final todaySummary = ShopEarningsSummary.fromBookings(
+        bookings: [missingCompletionTimeBooking],
+        dateFilter: EarningsDateFilter.today,
+        referenceDate: fixedNow,
+      );
+      expect(todaySummary.completedBookingsCount, equals(0),
+          reason: 'A booking without serviceEndTime must never be counted as completed today');
+
+      final allTimeSummary = ShopEarningsSummary.fromBookings(
+        bookings: [missingCompletionTimeBooking],
+        dateFilter: EarningsDateFilter.all,
+        referenceDate: fixedNow,
+      );
+      expect(allTimeSummary.completedBookingsCount, equals(1),
+          reason: 'Remains eligible for all-time historical reporting');
+    });
+
+    test('6. Service-item counts are summed only for the bookings matching the chosen period', () {
+      final todayMulti = ShopBooking(
+        id: 'bk-today-multi',
+        token: '#Q-T2',
+        customerName: 'Multi Cust 1',
+        customerPhone: '+91 99999 77777',
+        serviceName: 'Combo',
+        serviceDurationMinutes: 60,
+        stylistName: 'Stylist 1',
+        scheduledTime: fixedNow,
+        bookingStatus: BookingLifecycleStatus.completed,
+        queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: fixedNow,
+        originalPricePaise: 80000,
+        finalPricePaise: 80000,
+        items: const [
+          BookingServiceItem(serviceId: 's1', serviceName: 'Cut', pricePaise: 30000, durationMinutes: 20, category: 'Hair'),
+          BookingServiceItem(serviceId: 's2', serviceName: 'Shave', pricePaise: 20000, durationMinutes: 20, category: 'Beard'),
+          BookingServiceItem(serviceId: 's3', serviceName: 'Wash', pricePaise: 30000, durationMinutes: 20, category: 'Hair'),
+        ],
+      );
+
+      final pastMulti = ShopBooking(
+        id: 'bk-past-multi',
+        token: '#Q-P2',
+        customerName: 'Multi Cust 2',
+        customerPhone: '+91 99999 88888',
+        serviceName: 'Grooming',
+        serviceDurationMinutes: 45,
+        stylistName: 'Stylist 2',
+        scheduledTime: DateTime(2026, 10, 10, 10, 0),
+        bookingStatus: BookingLifecycleStatus.completed,
+        queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: DateTime(2026, 10, 10, 11, 0),
+        originalPricePaise: 50000,
+        finalPricePaise: 50000,
+        items: const [
+          BookingServiceItem(serviceId: 's4', serviceName: 'Facial', pricePaise: 30000, durationMinutes: 30, category: 'Skin'),
+          BookingServiceItem(serviceId: 's5', serviceName: 'Massage', pricePaise: 20000, durationMinutes: 15, category: 'Spa'),
+        ],
+      );
+
+      final todaySummary = ShopEarningsSummary.fromBookings(
+        bookings: [todayMulti, pastMulti],
+        dateFilter: EarningsDateFilter.today,
+        referenceDate: fixedNow,
+      );
+      expect(todaySummary.completedBookingsCount, equals(1));
+      expect(todaySummary.completedServiceItemsCount, equals(3),
+          reason: 'Only today service items (3) are included in today summary');
+
+      final allTimeSummary = ShopEarningsSummary.fromBookings(
+        bookings: [todayMulti, pastMulti],
+        dateFilter: EarningsDateFilter.all,
+        referenceDate: fixedNow,
+      );
+      expect(allTimeSummary.completedBookingsCount, equals(2));
+      expect(allTimeSummary.completedServiceItemsCount, equals(5),
+          reason: 'All time includes items from both bookings (3 + 2 = 5)');
+    });
+
+    test('7. Actual platform fees use the persisted paise value; a historical zero fee remains zero', () {
+      final historicalZeroFeeBooking = ShopBooking(
+        id: 'bk-zero-fee',
+        token: '#Q-Z1',
+        customerName: 'Historical Zero Fee',
+        customerPhone: '+91 99999 99999',
+        serviceName: 'Clean Shave',
+        serviceDurationMinutes: 20,
+        stylistName: 'Stylist 1',
+        scheduledTime: fixedNow,
+        bookingStatus: BookingLifecycleStatus.completed,
+        queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: fixedNow,
+        originalPricePaise: 25000,
+        finalPricePaise: 25000,
+        platformFeePaise: 0, // Persisted as 0 paise
+        isMockData: false,
+      );
+
+      final summary = ShopEarningsSummary.fromBookings(
+        bookings: [historicalZeroFeeBooking],
+        dateFilter: EarningsDateFilter.today,
+        referenceDate: fixedNow,
+      );
+
+      expect(summary.totalPlatformFeesPaise, equals(0),
+          reason: 'Zero fee in database must remain 0 and not be fabricated as ₹8');
+      expect(summary.platformFeesFormatted, equals('₹0'));
+      expect(summary.netShopEarningsPaise, equals(25000));
+    });
+
+    test('8. Gross, fees, and net are internally consistent', () {
+      final feeBooking = ShopBooking(
+        id: 'bk-fee-1',
+        token: '#Q-F1',
+        customerName: 'Fee Customer',
+        customerPhone: '+91 99999 00001',
+        serviceName: 'Hair Styling',
+        serviceDurationMinutes: 30,
+        stylistName: 'Stylist 1',
+        scheduledTime: fixedNow,
+        bookingStatus: BookingLifecycleStatus.completed,
+        queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: fixedNow,
+        originalPricePaise: 50000,
+        finalPricePaise: 50000,
+        platformFeePaise: 800,
+      );
+
+      final zeroFeeBooking = ShopBooking(
+        id: 'bk-zero-2',
+        token: '#Q-Z2',
+        customerName: 'Zero Customer',
+        customerPhone: '+91 99999 00002',
+        serviceName: 'Beard Trim',
+        serviceDurationMinutes: 20,
+        stylistName: 'Stylist 2',
+        scheduledTime: fixedNow,
+        bookingStatus: BookingLifecycleStatus.completed,
+        queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: fixedNow,
+        originalPricePaise: 25000,
+        finalPricePaise: 25000,
+        platformFeePaise: 0,
+      );
+
+      final summary = ShopEarningsSummary.fromBookings(
+        bookings: [feeBooking, zeroFeeBooking],
+        dateFilter: EarningsDateFilter.today,
+        referenceDate: fixedNow,
+      );
+
+      expect(summary.grossCompletedRevenuePaise, equals(75000));
+      expect(summary.totalPlatformFeesPaise, equals(800));
+      expect(summary.netShopEarningsPaise, equals(74200));
+      expect(
+        summary.grossCompletedRevenuePaise - summary.totalPlatformFeesPaise,
+        equals(summary.netShopEarningsPaise),
+        reason: 'Gross revenue minus total platform fees strictly equals net shop earnings',
+      );
+    });
+
+    testWidgets('9. Earnings period chips have readable contrast and preserve their selected state', (tester) async {
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: ShopOwnerEarningsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Find the filter chips
+      final todayFinder = find.widgetWithText(FilterChip, 'Today');
+      final sevenDaysFinder = find.widgetWithText(FilterChip, '7 Days');
+      final thirtyDaysFinder = find.widgetWithText(FilterChip, '30 Days');
+      final allTimeFinder = find.widgetWithText(FilterChip, 'All Time');
+
+      expect(todayFinder, findsOneWidget);
+      expect(sevenDaysFinder, findsOneWidget);
+      expect(thirtyDaysFinder, findsOneWidget);
+      expect(allTimeFinder, findsOneWidget);
+
+      // Verify "Today" is initially selected and has primaryContainer color
+      final todayChip = tester.widget<FilterChip>(todayFinder);
+      expect(todayChip.selected, isTrue);
+      expect(todayChip.selectedColor, equals(AppColors.primaryContainer));
+
+      // Verify unselected chip "7 Days" has readable styling
+      final sevenDaysChip = tester.widget<FilterChip>(sevenDaysFinder);
+      expect(sevenDaysChip.selected, isFalse);
+      expect(sevenDaysChip.backgroundColor, equals(AppColors.surface));
+
+      // Tap "All Time" chip
+      await tester.tap(allTimeFinder);
+      await tester.pumpAndSettle();
+
+      // Verify "All Time" is now selected and "Today" is unselected
+      final updatedAllTimeChip = tester.widget<FilterChip>(allTimeFinder);
+      final updatedTodayChip = tester.widget<FilterChip>(todayFinder);
+      expect(updatedAllTimeChip.selected, isTrue);
+      expect(updatedTodayChip.selected, isFalse);
+    });
+
+    testWidgets('10. Platform fee disclaimer accurately distinguishes standard policy from recorded transactions', (tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: ShopOwnerEarningsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          'Standard platform fee: ₹8 per completed booking. Actual fees charged are shown in recorded transaction totals; historical or waived transactions may show ₹0.',
+        ),
+        findsOneWidget,
+      );
     });
   });
 }

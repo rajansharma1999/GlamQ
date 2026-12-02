@@ -49,6 +49,47 @@ abstract class BookingRemoteDataSource {
     String? cancellationReason,
     int? cancellationFeePaise,
   });
+
+  Future<ShopBooking> rescheduleBooking({
+    required String bookingId,
+    required DateTime newScheduledTime,
+  });
+
+  Future<void> setShopScheduleOverride({
+    required String shopId,
+    required DateTime overrideDate,
+    required bool isClosed,
+    String? openingTime,
+    String? closingTime,
+    String? reason,
+  }) async {}
+
+  Future<void> deleteShopScheduleOverride({
+    required String shopId,
+    required DateTime overrideDate,
+  }) async {}
+
+  Future<List<Map<String, dynamic>>> fetchShopScheduleOverrides({
+    required String shopId,
+  }) async => [];
+
+  Future<Map<String, dynamic>> blockShopTimeSlot({
+    required String shopId,
+    required DateTime startTime,
+    required DateTime endTime,
+    required String reason,
+    String? resourceId,
+  }) async => {};
+
+  Future<void> unblockShopTimeSlot({
+    required String shopId,
+    required String slotId,
+    DateTime? startTime,
+  }) async {}
+
+  Future<List<Map<String, dynamic>>> fetchShopBlockedIntervals({
+    required String shopId,
+  }) async => [];
 }
 
 /// Supabase implementation of [BookingRemoteDataSource].
@@ -93,6 +134,14 @@ class SupabaseBookingRemoteDataSource implements BookingRemoteDataSource {
     String? idempotencyKey,
   }) async {
     try {
+      final hasAnyResource = items.any((i) => i.resourceId != null && i.resourceId!.trim().isNotEmpty);
+      final hasMissingResource = items.any((i) => i.resourceId == null || i.resourceId!.trim().isEmpty);
+      if (hasAnyResource && hasMissingResource) {
+        throw const ServerException(
+          message: 'Invalid resource assignment: Mixed requests are not allowed. Either provide a resource_id for every service item, or omit resource_id for auto-allocation across all items.',
+        );
+      }
+
       final itemsPayload = items.map((i) => i.toMap()).toList();
 
       final response = await _client.rpc('create_customer_booking', params: {
@@ -103,7 +152,7 @@ class SupabaseBookingRemoteDataSource implements BookingRemoteDataSource {
         'p_customer_name': customerName,
         'p_customer_phone': customerPhone,
         'p_items': itemsPayload,
-        'p_scheduled_time': scheduledTime.toIso8601String(),
+        'p_scheduled_time': scheduledTime.toUtc().toIso8601String(),
         'p_payment_method': paymentMethod.name,
         'p_stylist_name': stylistName ?? 'Assigned Stylist',
       });
@@ -111,6 +160,9 @@ class SupabaseBookingRemoteDataSource implements BookingRemoteDataSource {
       return _parseBookingResponse(response, fallbackItems: items);
     } catch (e) {
       if (e is ServerException) rethrow;
+      if (e is PostgrestException) {
+        throw ServerException(message: e.message, code: e.code);
+      }
       throw ServerException(message: 'Failed to persist booking: $e');
     }
   }
@@ -123,7 +175,7 @@ class SupabaseBookingRemoteDataSource implements BookingRemoteDataSource {
     try {
       var query = _client
           .from('bookings')
-          .select('*, booking_service_items(*)');
+          .select('*, booking_service_items(*), shops(timezone, timezone_confirmed)');
 
       if (customerId != null) {
         query = query.eq('customer_id', customerId);
@@ -145,6 +197,11 @@ class SupabaseBookingRemoteDataSource implements BookingRemoteDataSource {
             }
           }
         }
+        if (rowMap['shops'] is Map) {
+          final shopMap = Map<String, dynamic>.from(rowMap['shops'] as Map);
+          rowMap['timezone'] = shopMap['timezone'];
+          rowMap['timezone_confirmed'] = shopMap['timezone_confirmed'];
+        }
         bookings.add(ShopBooking.fromMap(rowMap, items: items));
       }
       return bookings;
@@ -160,7 +217,7 @@ class SupabaseBookingRemoteDataSource implements BookingRemoteDataSource {
     try {
       final response = await _client
           .from('bookings')
-          .select('*, booking_service_items(*)')
+          .select('*, booking_service_items(*), shops(timezone, timezone_confirmed)')
           .eq('shop_id', shopId)
           .order('scheduled_time', ascending: false);
 
@@ -175,6 +232,11 @@ class SupabaseBookingRemoteDataSource implements BookingRemoteDataSource {
               items.add(BookingServiceItem.fromMap(Map<String, dynamic>.from(item)));
             }
           }
+        }
+        if (rowMap['shops'] is Map) {
+          final shopMap = Map<String, dynamic>.from(rowMap['shops'] as Map);
+          rowMap['timezone'] = shopMap['timezone'];
+          rowMap['timezone_confirmed'] = shopMap['timezone_confirmed'];
         }
         bookings.add(ShopBooking.fromMap(rowMap, items: items));
       }
@@ -240,6 +302,9 @@ class SupabaseBookingRemoteDataSource implements BookingRemoteDataSource {
       return _parseBookingResponse(response);
     } catch (e) {
       if (e is ServerException) rethrow;
+      if (e is PostgrestException) {
+        throw ServerException(message: e.message, code: e.code);
+      }
       throw ServerException(message: 'Failed to accept booking: $e');
     }
   }
@@ -274,7 +339,173 @@ class SupabaseBookingRemoteDataSource implements BookingRemoteDataSource {
       );
     } catch (e) {
       if (e is ServerException) rethrow;
+      if (e is PostgrestException) {
+        throw ServerException(message: e.message, code: e.code);
+      }
       throw ServerException(message: 'Failed to update booking status: $e');
+    }
+  }
+
+  @override
+  Future<ShopBooking> rescheduleBooking({
+    required String bookingId,
+    required DateTime newScheduledTime,
+  }) async {
+    try {
+      final response = await _client.rpc('reschedule_customer_booking', params: {
+        'p_booking_id': bookingId,
+        'p_new_scheduled_time': newScheduledTime.toUtc().toIso8601String(),
+      });
+      return _parseBookingResponse(response);
+    } catch (e) {
+      if (e is ServerException) rethrow;
+      if (e is PostgrestException) {
+        throw ServerException(message: e.message, code: e.code);
+      }
+      throw ServerException(
+        message: 'Failed to reschedule booking on server: $e',
+      );
+    }
+  }
+
+  @override
+  Future<void> setShopScheduleOverride({
+    required String shopId,
+    required DateTime overrideDate,
+    required bool isClosed,
+    String? openingTime,
+    String? closingTime,
+    String? reason,
+  }) async {
+    try {
+      final dateStr = '${overrideDate.year.toString().padLeft(4, '0')}-${overrideDate.month.toString().padLeft(2, '0')}-${overrideDate.day.toString().padLeft(2, '0')}';
+      await _client.rpc('set_shop_schedule_override', params: {
+        'p_shop_id': shopId,
+        'p_override_date': dateStr,
+        'p_is_closed': isClosed,
+        'p_opening_time': openingTime,
+        'p_closing_time': closingTime,
+        'p_reason': reason,
+      });
+    } catch (e) {
+      if (e is ServerException) rethrow;
+      if (e is PostgrestException) {
+        throw ServerException(message: e.message, code: e.code);
+      }
+      throw ServerException(message: 'Failed to set schedule override on server: $e');
+    }
+  }
+
+  @override
+  Future<void> deleteShopScheduleOverride({
+    required String shopId,
+    required DateTime overrideDate,
+  }) async {
+    try {
+      final dateStr = '${overrideDate.year.toString().padLeft(4, '0')}-${overrideDate.month.toString().padLeft(2, '0')}-${overrideDate.day.toString().padLeft(2, '0')}';
+      await _client.rpc('delete_shop_schedule_override', params: {
+        'p_shop_id': shopId,
+        'p_override_date': dateStr,
+      });
+    } catch (e) {
+      if (e is ServerException) rethrow;
+      if (e is PostgrestException) {
+        throw ServerException(message: e.message, code: e.code);
+      }
+      throw ServerException(message: 'Failed to delete schedule override on server: $e');
+    }
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchShopScheduleOverrides({
+    required String shopId,
+  }) async {
+    try {
+      final response = await _client
+          .from('shop_schedule_overrides')
+          .select('*')
+          .eq('shop_id', shopId);
+      final list = response as List;
+      return List<Map<String, dynamic>>.from(
+        list.map((e) => Map<String, dynamic>.from(e as Map)),
+      );
+    } catch (e) {
+      if (e is PostgrestException) {
+        throw ServerException(message: e.message, code: e.code);
+      }
+      throw ServerException(message: 'Failed to fetch schedule overrides from server: $e');
+    }
+  }
+
+  @override
+  Future<Map<String, dynamic>> blockShopTimeSlot({
+    required String shopId,
+    required DateTime startTime,
+    required DateTime endTime,
+    required String reason,
+    String? resourceId,
+  }) async {
+    try {
+      final response = await _client.rpc('block_shop_time_slot', params: {
+        'p_shop_id': shopId,
+        'p_start_time': startTime.toUtc().toIso8601String(),
+        'p_end_time': endTime.toUtc().toIso8601String(),
+        'p_reason': reason,
+        'p_resource_id': resourceId,
+      });
+      if (response == null || response is! Map) {
+        throw const ServerException(message: 'Invalid response from block_shop_time_slot RPC.');
+      }
+      return Map<String, dynamic>.from(response);
+    } catch (e) {
+      if (e is ServerException) rethrow;
+      if (e is PostgrestException) {
+        throw ServerException(message: e.message, code: e.code);
+      }
+      throw ServerException(message: 'Failed to block time slot on server: $e');
+    }
+  }
+
+  @override
+  Future<void> unblockShopTimeSlot({
+    required String shopId,
+    required String slotId,
+    DateTime? startTime,
+  }) async {
+    try {
+      await _client.rpc('unblock_shop_time_slot', params: {
+        'p_block_id': slotId,
+        'p_shop_id': shopId,
+        'p_start_time': startTime?.toUtc().toIso8601String(),
+      });
+    } catch (e) {
+      if (e is ServerException) rethrow;
+      if (e is PostgrestException) {
+        throw ServerException(message: e.message, code: e.code);
+      }
+      throw ServerException(message: 'Failed to unblock time slot on server: $e');
+    }
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchShopBlockedIntervals({
+    required String shopId,
+  }) async {
+    try {
+      final response = await _client
+          .from('shop_blocked_intervals')
+          .select('*')
+          .eq('shop_id', shopId)
+          .order('start_time', ascending: true);
+      final list = response as List;
+      return List<Map<String, dynamic>>.from(
+        list.map((e) => Map<String, dynamic>.from(e as Map)),
+      );
+    } catch (e) {
+      if (e is PostgrestException) {
+        throw ServerException(message: e.message, code: e.code);
+      }
+      throw ServerException(message: 'Failed to fetch blocked intervals from server: $e');
     }
   }
 }

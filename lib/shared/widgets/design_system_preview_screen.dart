@@ -13,6 +13,8 @@ import 'glam_loading_indicator.dart';
 import 'glam_section_header.dart';
 import 'glam_status_chip.dart';
 import 'glam_text_field.dart';
+import '../../features/customer/presentation/widgets/shop_services_modal.dart';
+import '../../features/shop_owner/domain/models/shop_booking.dart';
 
 /// Design System Preview Screen for GlamQ.
 ///
@@ -586,6 +588,45 @@ class _DesignSystemPreviewScreenState extends State<DesignSystemPreviewScreen> {
                   ),
                 ),
 
+                // 16. BOOKING CONFIRMATION DIALOG PREVIEW (POINT 4)
+                _buildPreviewSection(
+                  number: '16',
+                  title: 'Booking Confirmation Dialogs',
+                  child: GlamCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Interactive visual previews for GlamBookingConfirmationDialog in both Confirmed and Pending Approval states. Uses pure UI sample entities without mutating production state.',
+                          style: AppTypography.bodySmall(AppColors.textSecondary),
+                        ),
+                        AppSpacing.gapVerticalMd,
+                        Row(
+                          children: [
+                            Expanded(
+                              child: GlamPrimaryButton(
+                                label: 'Preview Confirmed',
+                                isFullWidth: true,
+                                icon: const Icon(Icons.check_circle_outline, size: 16),
+                                onPressed: () => _showPreviewConfirmationDialog(context, isConfirmed: true),
+                              ),
+                            ),
+                            AppSpacing.gapHorizontalSm,
+                            Expanded(
+                              child: GlamSecondaryButton(
+                                label: 'Preview Pending',
+                                isFullWidth: true,
+                                icon: const Icon(Icons.hourglass_top_rounded, size: 16),
+                                onPressed: () => _showPreviewConfirmationDialog(context, isConfirmed: false),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
                 AppSpacing.gapVerticalXl,
                 Text(
                   'GlamQ • Your Time. Your Turn.',
@@ -660,6 +701,72 @@ class _DesignSystemPreviewScreenState extends State<DesignSystemPreviewScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  void _showPreviewConfirmationDialog(BuildContext context, {required bool isConfirmed}) {
+    final now = DateTime.now();
+    final sampleBooking = isConfirmed
+        ? ShopBooking(
+            id: 'sample-conf-01',
+            token: '#Q-14',
+            shopId: 'urban_gents_barber',
+            shopName: 'Urban Gents Barber',
+            shopAddress: '124, 100ft Road, Indiranagar, Bengaluru, KA 560038',
+            customerName: 'Jerry',
+            customerPhone: '+91 98765 00001',
+            serviceName: 'Haircut + Beard Sculpting',
+            serviceDurationMinutes: 45,
+            stylistName: 'Rahul S.',
+            scheduledTime: now.add(const Duration(hours: 2)),
+            bookingStatus: BookingLifecycleStatus.confirmed,
+            queueStatus: QueueLifecycleStatus.waiting,
+            originalPricePaise: 65000,
+            finalPricePaise: 65000,
+            paymentMethod: PaymentCollectionMethod.glamQCollected,
+            paymentStatus: PaymentSettlementStatus.collected,
+            approvedAt: now.subtract(const Duration(hours: 1)),
+            isMockData: true,
+          )
+        : ShopBooking(
+            id: 'sample-pend-01',
+            token: '#Q-22',
+            shopId: 'urban_gents_barber',
+            shopName: 'Urban Gents Barber',
+            shopAddress: '124, 100ft Road, Indiranagar, Bengaluru, KA 560038',
+            customerName: 'Jerry',
+            customerPhone: '+91 98765 00001',
+            serviceName: 'Haircut & Head Massage',
+            serviceDurationMinutes: 45,
+            stylistName: 'Assigned Stylist',
+            scheduledTime: now.add(const Duration(hours: 3)),
+            bookingStatus: BookingLifecycleStatus.pending,
+            queueStatus: QueueLifecycleStatus.notCheckedIn,
+            originalPricePaise: 75000,
+            finalPricePaise: 75000,
+            paymentMethod: PaymentCollectionMethod.directToShop,
+            paymentStatus: PaymentSettlementStatus.pending,
+            approvedAt: null,
+            isMockData: true,
+          );
+
+    showDialog(
+      context: context,
+      useRootNavigator: true,
+      builder: (dialogCtx) => GlamBookingConfirmationDialog(
+        booking: sampleBooking,
+        shopName: sampleBooking.shopName,
+        shopAddress: sampleBooking.shopAddress,
+        onDismiss: () => Navigator.of(dialogCtx).pop(),
+        onGoToBookings: () {
+          Navigator.of(dialogCtx).pop();
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Preview CTA clicked: Navigates to /customer/bookings in live flow.'),
+            ),
+          );
+        },
       ),
     );
   }

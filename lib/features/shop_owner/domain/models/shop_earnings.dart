@@ -168,17 +168,17 @@ class ShopEarningsSummary {
         totalDiscounts += booking.discountPaise;
         totalTaxes += booking.applicableTaxPaise;
 
-        // Base fee assessed once per completed booking
-        int feeForThisBooking = feePaise;
+        // Use actual recorded platform fee on the booking
+        int feeForThisBooking = booking.platformFeePaise;
 
         // Handle refund adjustments if any
         if (booking.refundPaise > 0) {
           totalRefunds += booking.refundPaise;
-          if (reversePlatformFeeOnRefund && booking.finalPricePaise > 0) {
+          if (reversePlatformFeeOnRefund && booking.finalPricePaise > 0 && feeForThisBooking > 0) {
             final reversalRatio = booking.refundPaise / booking.finalPricePaise;
-            final reversedFee = (feePaise * reversalRatio).clamp(0, feePaise).round();
+            final reversedFee = (feeForThisBooking * reversalRatio).clamp(0, feeForThisBooking).round();
             totalFeeReversals += reversedFee;
-            feeForThisBooking = feePaise - reversedFee;
+            feeForThisBooking = feeForThisBooking - reversedFee;
           }
         }
 
@@ -192,12 +192,10 @@ class ShopEarningsSummary {
           glamQFeeDeducted += feeForThisBooking;
         }
       } else if (booking.bookingStatus == BookingLifecycleStatus.cancelled) {
-        // RULE: Cancelled bookings NEVER incur ₹8 platform fee!
-        // Assess ₹2 cancellation fee only if eligible (customer cancellation after confirmation).
+        // RULE: Cancelled bookings NEVER incur platform completion fees.
+        // Assess cancellation fee only if eligible (customer cancellation after confirmation).
         if (booking.cancellationFeeEligible || booking.cancellationFeePaise > 0) {
-          totalCancellationFees += booking.cancellationFeePaise > 0
-              ? booking.cancellationFeePaise
-              : cancelFeePaise;
+          totalCancellationFees += booking.cancellationFeePaise;
           cancellationFeeCount++;
         }
       } else if (booking.bookingStatus == BookingLifecycleStatus.confirmed ||
@@ -243,16 +241,38 @@ class ShopEarningsSummary {
   /// Checks whether a [ShopBooking] falls within a specified [EarningsDateFilter].
   ///
   /// Uses calendar-day boundaries (midnight-to-midnight) to avoid timezone/hour truncation issues.
+  /// For completed bookings, the primary accounting timestamp is the actual service completion time.
+  /// If a completed booking lacks an actual completion timestamp, it is excluded from specific calendar-day
+  /// filters (Today, 7D, 30D), but remains eligible for All Time.
   static bool matchesDateFilter(
     ShopBooking booking,
     EarningsDateFilter filter, [
     DateTime? referenceDate,
   ]) {
     if (filter == EarningsDateFilter.all) return true;
-    final now = referenceDate ?? DateTime.now();
+    final now = (referenceDate ?? DateTime.now()).toLocal();
     final todayStart = DateTime(now.year, now.month, now.day);
     final tomorrowStart = todayStart.add(const Duration(days: 1));
-    final scheduled = booking.scheduledTime;
+
+    if (booking.bookingStatus == BookingLifecycleStatus.completed) {
+      final completionTime = booking.serviceEndTime?.toLocal();
+      if (completionTime == null) return false;
+
+      switch (filter) {
+        case EarningsDateFilter.today:
+          return !completionTime.isBefore(todayStart) && completionTime.isBefore(tomorrowStart);
+        case EarningsDateFilter.sevenDays:
+          final sevenDaysAgoStart = todayStart.subtract(const Duration(days: 6));
+          return !completionTime.isBefore(sevenDaysAgoStart) && completionTime.isBefore(tomorrowStart);
+        case EarningsDateFilter.thirtyDays:
+          final thirtyDaysAgoStart = todayStart.subtract(const Duration(days: 29));
+          return !completionTime.isBefore(thirtyDaysAgoStart) && completionTime.isBefore(tomorrowStart);
+        case EarningsDateFilter.all:
+          return true;
+      }
+    }
+
+    final scheduled = booking.scheduledTime.toLocal();
 
     switch (filter) {
       case EarningsDateFilter.today:

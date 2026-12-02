@@ -171,6 +171,8 @@ void main() {
         ),
       );
 
+      notifier.setScheduledTime(DateTime.now().add(const Duration(days: 2)));
+
       final createdBooking = notifier.checkout(
         customerName: 'Aditya Roy',
         customerPhone: '+91 98888 77777',
@@ -210,6 +212,7 @@ void main() {
         scheduledTime: now,
         bookingStatus: BookingLifecycleStatus.completed,
         queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: now,
         originalPricePaise: 150000, // ₹1,500
         finalPricePaise: 150000,
         paymentMethod: PaymentCollectionMethod.directToShop,
@@ -288,9 +291,8 @@ void main() {
       final updatedBooking = container.read(shopOwnerProvider).bookings.firstWhere((b) => b.id == 'conf-1');
       expect(updatedBooking.bookingStatus, equals(BookingLifecycleStatus.cancelled));
       expect(updatedBooking.cancellationFeeEligible, isTrue);
-      // ₹2 = 200 paise
-      expect(updatedBooking.cancellationFeePaise, equals(200));
-      expect(updatedBooking.cancellationFeeFormatted, equals('₹2'));
+      // Fee recording/collection is deferred/inactive under approved policy
+      expect(updatedBooking.cancellationFeePaise, equals(0));
 
       // Check earnings summary reflects ₹2 cancellation fee separately from platform fees
       final summary = container.read(shopOwnerProvider).earningsSummary;
@@ -358,6 +360,7 @@ void main() {
         scheduledTime: now,
         bookingStatus: BookingLifecycleStatus.completed,
         queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: now,
         originalPricePaise: 80000, // Gross: ₹800
         discountPaise: 10000,       // Discount: ₹100
         discountFunding: DiscountFundingSource.shop,
@@ -404,6 +407,7 @@ void main() {
         scheduledTime: now,
         bookingStatus: BookingLifecycleStatus.completed,
         queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: now,
         originalPricePaise: 40000,
         finalPricePaise: 40000,
       );
@@ -418,6 +422,7 @@ void main() {
         scheduledTime: now,
         bookingStatus: BookingLifecycleStatus.completed,
         queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: now,
         originalPricePaise: 30000,
         finalPricePaise: 30000,
       );
@@ -560,6 +565,7 @@ void main() {
         scheduledTime: DateTime(2026, 10, 10, 18, 0), // today 6:00 PM (future hour today)
         bookingStatus: BookingLifecycleStatus.completed,
         queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: DateTime(2026, 10, 10, 18, 30),
         originalPricePaise: 30000,
         finalPricePaise: 30000,
       );
@@ -575,6 +581,7 @@ void main() {
         scheduledTime: DateTime(2026, 10, 7, 10, 0), // 3 days ago
         bookingStatus: BookingLifecycleStatus.completed,
         queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: DateTime(2026, 10, 7, 10, 30),
         originalPricePaise: 40000,
         finalPricePaise: 40000,
       );
@@ -590,6 +597,7 @@ void main() {
         scheduledTime: DateTime(2026, 9, 20, 10, 0), // 20 days ago
         bookingStatus: BookingLifecycleStatus.completed,
         queueStatus: QueueLifecycleStatus.completed,
+        serviceEndTime: DateTime(2026, 9, 20, 10, 30),
         originalPricePaise: 50000,
         finalPricePaise: 50000,
       );
@@ -709,6 +717,8 @@ void main() {
         item: const CustomerCartItem(serviceId: 's3', serviceName: 'Facial', pricePaise: 80000, durationMinutes: 40, category: 'Skin'),
       );
 
+      notifier.setScheduledTime(DateTime.now().add(const Duration(days: 2)));
+
       final initialBookingsCount = container.read(shopOwnerProvider).bookings.length;
 
       // First checkout tap: succeeds and creates EXACTLY 1 logical booking
@@ -820,6 +830,7 @@ void main() {
 
       // Verify cart summary items and price breakdown
       expect(find.text('Selected Services'), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('Price Breakdown'), 100);
       expect(find.text('Price Breakdown'), findsOneWidget);
       expect(find.text('Gross Service Value'), findsOneWidget);
       expect(find.text('Total Payable'), findsOneWidget);
@@ -1101,6 +1112,10 @@ void main() {
         await tester.tap(find.text('View Cart & Book'));
         await tester.pumpAndSettle();
 
+        // Set appointment date and time before confirmation
+        container.read(customerCartProvider.notifier).setScheduledTime(DateTime.now().add(const Duration(days: 1)));
+        await tester.pumpAndSettle();
+
         // 4. Confirm booking
         await tester.tap(find.text('Confirm Booking'));
         await tester.pumpAndSettle();
@@ -1176,6 +1191,11 @@ void main() {
         // 2. View cart and confirm booking
         await tester.tap(find.text('View Cart & Book'));
         await tester.pumpAndSettle();
+
+        // Set appointment date and time before confirmation
+        container.read(customerCartProvider.notifier).setScheduledTime(DateTime.now().add(const Duration(days: 1)));
+        await tester.pumpAndSettle();
+
         await tester.tap(find.text('Confirm Booking'));
         await tester.pumpAndSettle();
 
@@ -1236,6 +1256,12 @@ void main() {
         await tester.tap(find.text('View Cart & Book'));
         await tester.pumpAndSettle();
 
+        // Set appointment date and time before confirmation
+        ProviderScope.containerOf(tester.element(find.byType(ShopServicesModal)))
+            .read(customerCartProvider.notifier)
+            .setScheduledTime(DateTime.now().add(const Duration(days: 1)));
+        await tester.pumpAndSettle();
+
         await tester.tap(find.text('Confirm Booking'));
         await tester.pumpAndSettle();
 
@@ -1248,6 +1274,124 @@ void main() {
         expect(find.text('My Bookings'), findsOneWidget);
         final navBar = tester.widget<NavigationBar>(find.byType(NavigationBar));
         expect(navBar.selectedIndex, equals(2));
+      });
+
+      testWidgets('Confirmation dialog renders high-contrast details card, Scheduled date/time, Confirmed chip, and policy banner', (tester) async {
+        final router = createTestRouter();
+        final testRepo = MockBookingRepository([]);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              bookingRepositoryProvider.overrideWithValue(testRepo),
+            ],
+            child: MaterialApp.router(
+              theme: AppTheme.lightTheme,
+              routerConfig: router,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Open Modal'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('btn_srv-test-1')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('View Cart & Book'));
+        await tester.pumpAndSettle();
+
+        // Set appointment date and time before confirmation
+        ProviderScope.containerOf(tester.element(find.byType(ShopServicesModal)))
+            .read(customerCartProvider.notifier)
+            .setScheduledTime(DateTime.now().add(const Duration(days: 1)));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Confirm Booking'));
+        await tester.pumpAndSettle();
+
+        // 1. Heading & Icon
+        expect(find.text('Booking Confirmed!'), findsOneWidget);
+        expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
+
+        // 2. High-contrast details card with Confirmed chip
+        expect(find.text('Confirmed'), findsOneWidget);
+        expect(find.textContaining('Token: #Q-'), findsOneWidget);
+        expect(find.text('Services: Fruit Facial & Clean-up'), findsOneWidget);
+        expect(find.textContaining('Scheduled:'), findsOneWidget);
+        expect(find.text('Duration: 45 mins'), findsOneWidget);
+        expect(find.text('Total: ₹650'), findsOneWidget);
+
+        // 3. Policy Disclosure Callout Banner
+        expect(find.text('Cancellation Policy Disclosure'), findsOneWidget);
+        expect(find.text(CustomerCart.cancellationPolicyDisclosure), findsOneWidget);
+
+        // 4. Prominent CTAs
+        expect(find.text('Go to My Bookings'), findsOneWidget);
+        expect(find.text('Dismiss'), findsOneWidget);
+      });
+
+      testWidgets('Confirmation dialog renders cleanly without overflow on compact 360x640 mobile screen', (tester) async {
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final testBooking = ShopBooking(
+          id: 'bk-compact-1',
+          token: '#Q-99',
+          shopId: 'shop-test-1',
+          shopName: 'Laxmi beauty parlour',
+          customerName: 'You (Customer)',
+          customerPhone: '+91 98765 00001',
+          serviceName: 'Fruit Facial & Clean-up + Hair Styling & Beard Grooming',
+          serviceDurationMinutes: 75,
+          stylistName: 'Laxmi Ji',
+          scheduledTime: DateTime(2026, 10, 23, 14, 30),
+          bookingStatus: BookingLifecycleStatus.confirmed,
+          queueStatus: QueueLifecycleStatus.waiting,
+          originalPricePaise: 95000,
+          finalPricePaise: 95000,
+        );
+
+        bool dismissed = false;
+        bool navigatedToBookings = false;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: Scaffold(
+              body: GlamBookingConfirmationDialog(
+                booking: testBooking,
+                shopName: 'Laxmi beauty parlour',
+                onDismiss: () => dismissed = true,
+                onGoToBookings: () => navigatedToBookings = true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Verify zero render exceptions or overflows on compact 360x640 viewport
+        expect(tester.takeException(), isNull);
+        expect(find.text('Booking Confirmed!'), findsOneWidget);
+        expect(find.text('Token: #Q-99'), findsOneWidget);
+        expect(find.text('Confirmed'), findsOneWidget);
+        expect(find.text('Services: Fruit Facial & Clean-up + Hair Styling & Beard Grooming'), findsOneWidget);
+        expect(find.text('Scheduled: 23/10/2026 • 2:30 PM'), findsOneWidget);
+        expect(find.text('Duration: 75 mins'), findsOneWidget);
+        expect(find.text('Total: ₹950'), findsOneWidget);
+        expect(find.text('Stylist: Laxmi Ji'), findsOneWidget);
+        expect(find.text('Cancellation Policy Disclosure'), findsOneWidget);
+
+        // 2. Verify button callbacks trigger accurately
+        await tester.tap(find.text('Go to My Bookings'));
+        expect(navigatedToBookings, isTrue);
+
+        await tester.tap(find.text('Dismiss'));
+        expect(dismissed, isTrue);
       });
     });
   });

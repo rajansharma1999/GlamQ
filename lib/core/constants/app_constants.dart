@@ -13,6 +13,21 @@ class AppConstants {
   /// Application tagline.
   static const String appTagline = 'Your Time. Your Turn.';
 
+  /// Application version declared in pubspec.yaml.
+  static const String appVersion = '1.0.0';
+
+  /// Application build number declared in pubspec.yaml.
+  static const String appBuildNumber = '1';
+
+  /// Formatted version string for UI display.
+  static const String appVersionDisplay = 'v$appVersion (Build $appBuildNumber)';
+
+  /// Verified general customer support email.
+  static const String supportEmail = 'support@glamq.in';
+
+  /// Verified partner/merchant support email.
+  static const String partnerSupportEmail = 'partner-support@glamq.in';
+
   /// Initial fallback platform fee (in INR) per completed booking.
   ///
   /// IMPORTANT:

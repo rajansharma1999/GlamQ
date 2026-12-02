@@ -149,6 +149,82 @@ class SpyBookingRemoteDataSource implements BookingRemoteDataSource {
   @override
   Future<List<ShopBooking>> fetchShopBookings({required String shopId}) async =>
       [];
+
+  @override
+  Future<ShopBooking> rescheduleBooking({
+    required String bookingId,
+    required DateTime newScheduledTime,
+  }) async {
+    lastAction = 'reschedule';
+    lastBookingId = bookingId;
+    if (shouldThrow) throw ServerException(message: errorMessage ?? 'Failed');
+    return returnBooking ??
+        ShopBooking(
+          id: bookingId,
+          token: '#Q-01',
+          customerName: 'Customer',
+          customerPhone: '+91 98765 00001',
+          serviceName: 'Service',
+          serviceDurationMinutes: 30,
+          stylistName: 'Stylist',
+          scheduledTime: newScheduledTime,
+          bookingStatus: BookingLifecycleStatus.confirmed,
+          queueStatus: QueueLifecycleStatus.notCheckedIn,
+          originalPricePaise: 50000,
+          finalPricePaise: 50000,
+        );
+  }
+
+  @override
+  Future<void> setShopScheduleOverride({
+    required String shopId,
+    required DateTime overrideDate,
+    required bool isClosed,
+    String? openingTime,
+    String? closingTime,
+    String? reason,
+  }) async {}
+
+  @override
+  Future<void> deleteShopScheduleOverride({
+    required String shopId,
+    required DateTime overrideDate,
+  }) async {}
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchShopScheduleOverrides({
+    required String shopId,
+  }) async => [];
+
+  @override
+  Future<Map<String, dynamic>> blockShopTimeSlot({
+    required String shopId,
+    required DateTime startTime,
+    required DateTime endTime,
+    required String reason,
+    String? resourceId,
+  }) async {
+    lastAction = 'blockSlot';
+    if (shouldThrow) throw ServerException(message: errorMessage ?? 'Failed');
+    return {'id': 'mock-block-1'};
+  }
+
+  @override
+  Future<void> unblockShopTimeSlot({
+    required String shopId,
+    String? slotId,
+    DateTime? startTime,
+  }) async {
+    lastAction = 'unblockSlot';
+    if (shouldThrow) throw ServerException(message: errorMessage ?? 'Failed');
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchShopBlockedIntervals({
+    required String shopId,
+    DateTime? startDate,
+    DateTime? endDate,
+  }) async => [];
 }
 
 // ---------------------------------------------------------------------------

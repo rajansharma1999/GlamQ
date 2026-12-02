@@ -85,11 +85,11 @@ class AdminDashboardScreen extends ConsumerWidget {
                     ),
                     AppSpacing.gapHorizontalSm,
                     _buildStatCard(
-                      'Platform Revenue',
+                      'Platform Revenue (Demo)',
                       earnings.totalPlatformRevenueFormatted,
                       Icons.currency_rupee,
                       AppColors.success,
-                      subtitle: '₹8/comp (${earnings.platformFeesFormatted}) + ₹2/cancel (${earnings.cancellationFeesFormatted})',
+                      subtitle: 'Demo shop estimate: ₹8/comp + ₹2/cancel candidate',
                     ),
                   ],
                 ),
@@ -97,19 +97,19 @@ class AdminDashboardScreen extends ConsumerWidget {
                 Row(
                   children: [
                     _buildStatCard(
-                      'Outstanding Fees',
+                      'Outstanding Fees (Demo)',
                       earnings.platformFeesOwedFormatted,
                       Icons.account_balance_wallet_outlined,
                       AppColors.secondaryDark,
-                      subtitle: 'Direct-to-shop platform fee liability',
+                      subtitle: 'Demo counter fee estimate (Uncollected)',
                     ),
                     AppSpacing.gapHorizontalSm,
                     _buildStatCard(
-                      'Online Payout Due',
-                      earnings.onlinePayoutFormatted,
+                      'Online Payout (Demo)',
+                      'Unavailable',
                       Icons.payments_outlined,
                       AppColors.primary,
-                      subtitle: 'GlamQ prepaid payout liability',
+                      subtitle: 'Gateway Inactive (No online payout)',
                     ),
                   ],
                 ),

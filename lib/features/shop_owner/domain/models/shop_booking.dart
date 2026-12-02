@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import '../../../../core/utils/catalog_identifiers.dart';
+import '../../../../core/utils/scheduling_timezone_utils.dart';
 
 /// Lifecycle status of an appointment/booking.
 enum BookingLifecycleStatus {
@@ -148,6 +149,7 @@ class BookingServiceItem {
   final int durationMinutes;
   final String? category;
   final String? stylistName;
+  final String? resourceId;
 
   const BookingServiceItem({
     required this.serviceId,
@@ -156,6 +158,7 @@ class BookingServiceItem {
     required this.durationMinutes,
     this.category,
     this.stylistName,
+    this.resourceId,
   });
 
   String get priceFormatted => ShopBooking.formatPaise(pricePaise);
@@ -172,6 +175,9 @@ class BookingServiceItem {
     if (bookingId != null) {
       map['booking_id'] = bookingId;
     }
+    if (resourceId != null && resourceId!.trim().isNotEmpty) {
+      map['resource_id'] = resourceId!.trim();
+    }
     return map;
   }
 
@@ -183,6 +189,7 @@ class BookingServiceItem {
       durationMinutes: (map['duration_minutes'] as num?)?.toInt() ?? 0,
       category: map['category'] as String?,
       stylistName: map['stylist_name'] as String?,
+      resourceId: map['resource_id'] as String?,
     );
   }
 }
@@ -227,13 +234,17 @@ class ShopBooking {
   final PaymentSettlementStatus paymentStatus;
   final int collectedPaise;
   final int refundPaise;
+  final int platformFeePaise;
 
   // Cancellation details and fee policy
   final String? cancellationReason;
   final BookingCancellationParty cancelledBy;
   final int cancellationFeePaise;
   final bool cancellationFeeEligible;
+  final String? timezone;
+  final bool timezoneConfirmed;
   final bool isMockData;
+  final DateTime? approvedAt;
 
   ShopBooking({
     required this.id,
@@ -241,6 +252,8 @@ class ShopBooking {
     this.shopId = 'shop-1',
     String? shopName,
     this.shopAddress,
+    this.timezone,
+    this.timezoneConfirmed = false,
     this.idempotencyKey,
     required this.customerName,
     required this.customerPhone,
@@ -265,12 +278,18 @@ class ShopBooking {
     this.paymentStatus = PaymentSettlementStatus.pending,
     this.collectedPaise = 0,
     this.refundPaise = 0,
+    int? platformFeePaise,
     this.cancellationReason,
     this.cancelledBy = BookingCancellationParty.none,
     this.cancellationFeePaise = 0,
     this.cancellationFeeEligible = false,
     this.isMockData = true,
-  })  : shopName = (shopName != null && shopName.trim().isNotEmpty)
+    this.approvedAt,
+  })  : platformFeePaise = platformFeePaise ??
+            (isMockData && bookingStatus == BookingLifecycleStatus.completed
+                ? 800
+                : 0),
+        shopName = (shopName != null && shopName.trim().isNotEmpty)
             ? shopName.trim()
             : ((shopId == 'shop_6885ada9ddab' ||
                     CatalogIdentifiers.canonicalShopId(shopId).contains('laxmi'))
@@ -319,10 +338,51 @@ class ShopBooking {
   /// Check whether booking can be accepted.
   bool get canAccept => bookingStatus == BookingLifecycleStatus.pending;
 
-  /// Check whether booking can be cancelled.
+  /// Check whether booking can be cancelled by shop owner or internal logic.
   bool get canCancel =>
       bookingStatus != BookingLifecycleStatus.completed &&
       bookingStatus != BookingLifecycleStatus.cancelled;
+
+  /// Whether the appointment scheduled start time has arrived or passed.
+  bool get isPastStart => !DateTime.now().isBefore(scheduledTime);
+
+  /// Check whether customer can initiate cancellation for this booking.
+  ///
+  /// Enforces GlamQ Rule 4:
+  /// - Booking cannot be in completed or cancelled state.
+  /// - Queue status cannot be inService or completed.
+  /// - Customer cancellation is strictly blocked once scheduled start has arrived or passed.
+  bool get canCustomerCancel =>
+      canCancel &&
+      queueStatus != QueueLifecycleStatus.inService &&
+      queueStatus != QueueLifecycleStatus.completed &&
+      !isPastStart;
+
+  /// Whether customer cancellation would be eligible for late-cancellation fee policy (₹2).
+  ///
+  /// Criteria:
+  /// - Must be explicitly approved (bookingStatus == confirmed && approvedAt != null).
+  /// - Remaining time until scheduled start is less than or equal to 1 hour (<= 60 minutes).
+  /// - Start time has not yet arrived (remaining > Duration.zero).
+  bool get isCustomerLateCancellationEligible {
+    if (bookingStatus != BookingLifecycleStatus.confirmed || approvedAt == null) {
+      return false;
+    }
+    final remaining = scheduledTime.difference(DateTime.now());
+    return remaining > Duration.zero && remaining <= const Duration(hours: 1);
+  }
+
+  /// Check whether booking can be rescheduled by customer.
+  ///
+  /// Rescheduling is permitted only for upcoming appointments that have not yet started:
+  /// - Appointment start time has not arrived or passed (!isPastStart)
+  /// - Pending bookings (awaiting shop confirmation)
+  /// - Confirmed bookings that have not yet checked into the waiting queue
+  bool get canReschedule =>
+      !isPastStart &&
+      (bookingStatus == BookingLifecycleStatus.pending ||
+          (bookingStatus == BookingLifecycleStatus.confirmed &&
+              queueStatus == QueueLifecycleStatus.notCheckedIn));
 
   /// Formats integer paise to INR string with Indian thousands separators (e.g. ₹4,200).
   static String formatPaise(int paise) {
@@ -364,6 +424,37 @@ class ShopBooking {
   /// Cancellation fee formatted in INR string (e.g. ₹2).
   String get cancellationFeeFormatted => formatPaise(cancellationFeePaise);
 
+  /// Platform fee formatted in INR string (e.g. ₹8 or ₹0).
+  String get platformFeeFormatted => formatPaise(platformFeePaise);
+
+  /// Formatted scheduled appointment date and time in the shop's configured timezone (e.g. "23/10/2026 • 2:30 PM").
+  /// If the shop timezone is missing or unconfirmed, formats local time with an explicit disclosure suffix.
+  String get scheduledDateTimeFormatted {
+    if (timezone != null &&
+        timezoneConfirmed &&
+        SchedulingTimezoneUtils.isValidIanaTimezone(timezone)) {
+      final local = SchedulingTimezoneUtils.toShopLocalTime(scheduledTime, timezone!);
+      final h = local.hour > 12
+          ? local.hour - 12
+          : (local.hour == 0 ? 12 : local.hour);
+      final m = local.minute.toString().padLeft(2, '0');
+      final amPm = local.hour >= 12 ? 'PM' : 'AM';
+      final d = local.day.toString().padLeft(2, '0');
+      final mo = local.month.toString().padLeft(2, '0');
+      return '$d/$mo/${local.year} • $h:$m $amPm';
+    }
+
+    final fallback = scheduledTime.toLocal();
+    final h = fallback.hour > 12
+        ? fallback.hour - 12
+        : (fallback.hour == 0 ? 12 : fallback.hour);
+    final m = fallback.minute.toString().padLeft(2, '0');
+    final amPm = fallback.hour >= 12 ? 'PM' : 'AM';
+    final d = fallback.day.toString().padLeft(2, '0');
+    final mo = fallback.month.toString().padLeft(2, '0');
+    return '$d/$mo/${fallback.year} • $h:$m $amPm (Timezone unconfirmed)';
+  }
+
   /// Copies this instance with updated fields.
   ShopBooking copyWith({
     String? id,
@@ -399,7 +490,12 @@ class ShopBooking {
     BookingCancellationParty? cancelledBy,
     int? cancellationFeePaise,
     bool? cancellationFeeEligible,
+    int? platformFeePaise,
+    String? timezone,
+    bool? timezoneConfirmed,
     bool? isMockData,
+    DateTime? approvedAt,
+    bool clearApprovedAt = false,
   }) {
     return ShopBooking(
       id: id ?? this.id,
@@ -407,6 +503,8 @@ class ShopBooking {
       shopId: shopId ?? this.shopId,
       shopName: shopName ?? this.shopName,
       shopAddress: shopAddress ?? this.shopAddress,
+      timezone: timezone ?? this.timezone,
+      timezoneConfirmed: timezoneConfirmed ?? this.timezoneConfirmed,
       idempotencyKey: idempotencyKey ?? this.idempotencyKey,
       customerName: customerName ?? this.customerName,
       customerPhone: customerPhone ?? this.customerPhone,
@@ -435,7 +533,9 @@ class ShopBooking {
       cancelledBy: cancelledBy ?? this.cancelledBy,
       cancellationFeePaise: cancellationFeePaise ?? this.cancellationFeePaise,
       cancellationFeeEligible: cancellationFeeEligible ?? this.cancellationFeeEligible,
+      platformFeePaise: platformFeePaise ?? this.platformFeePaise,
       isMockData: isMockData ?? this.isMockData,
+      approvedAt: clearApprovedAt ? null : (approvedAt ?? this.approvedAt),
     );
   }
 
@@ -446,6 +546,8 @@ class ShopBooking {
       'shop_id': shopId,
       'shop_name': shopName,
       'shop_address': shopAddress,
+      'timezone': timezone,
+      'timezone_confirmed': timezoneConfirmed,
       'idempotency_key': idempotencyKey,
       'customer_name': customerName,
       'customer_phone': customerPhone,
@@ -473,7 +575,9 @@ class ShopBooking {
       'cancelled_by': cancelledBy.name,
       'cancellation_fee_paise': cancellationFeePaise,
       'cancellation_fee_eligible': cancellationFeeEligible,
+      'platform_fee_paise': platformFeePaise,
       'is_mock_data': isMockData,
+      'approved_at': approvedAt?.toIso8601String(),
     };
   }
 
@@ -568,6 +672,17 @@ class ShopBooking {
       resolvedShopName = 'Partner Shop';
     }
 
+    final rawTimezone = map['timezone'] as String?;
+    final String? validTz = (rawTimezone != null && SchedulingTimezoneUtils.isValidIanaTimezone(rawTimezone))
+        ? rawTimezone.trim()
+        : null;
+    final bool rawTzConfirmed = (map['timezone_confirmed'] as bool?) ?? false;
+    final bool isMock = (map['is_mock_data'] as bool?) ?? false;
+    final bool isUrbanGents = rawShopId == 'urban_gents_barber' || rawShopId == 'shop-1';
+
+    final String? effectiveTz = validTz ?? (isMock && isUrbanGents ? 'Asia/Kolkata' : null);
+    final bool effectiveTzConfirmed = effectiveTz != null && (rawTzConfirmed || (isMock && isUrbanGents));
+
     return ShopBooking(
       id: (map['id'] as String?) ?? '',
       token: (map['token'] as String?) ?? '#Q-01',
@@ -602,7 +717,11 @@ class ShopBooking {
       cancelledBy: parseCancelledBy(map['cancelled_by'] as String?),
       cancellationFeePaise: (map['cancellation_fee_paise'] as num?)?.toInt() ?? 0,
       cancellationFeeEligible: (map['cancellation_fee_eligible'] as bool?) ?? false,
-      isMockData: (map['is_mock_data'] as bool?) ?? false,
+      platformFeePaise: (map['platform_fee_paise'] as num?)?.toInt() ?? 0,
+      timezone: effectiveTz,
+      timezoneConfirmed: effectiveTzConfirmed,
+      isMockData: isMock,
+      approvedAt: parseNullableDateTime(map['approved_at']),
     );
   }
 }

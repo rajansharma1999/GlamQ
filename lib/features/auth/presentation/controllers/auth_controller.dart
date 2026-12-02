@@ -19,6 +19,8 @@ class AuthState {
   final String? userId;
   final String? email;
   final String? phone;
+  final bool isEmailVerified;
+  final bool isPhoneVerified;
   final bool isLoading;
   final String? errorMessage;
 
@@ -30,6 +32,8 @@ class AuthState {
     this.userId,
     this.email,
     this.phone,
+    this.isEmailVerified = false,
+    this.isPhoneVerified = false,
     this.isLoading = false,
     this.errorMessage,
   });
@@ -42,6 +46,8 @@ class AuthState {
     String? userId,
     String? email,
     String? phone,
+    bool? isEmailVerified,
+    bool? isPhoneVerified,
     bool? isLoading,
     String? errorMessage,
     bool clearError = false,
@@ -54,6 +60,8 @@ class AuthState {
       userId: userId ?? this.userId,
       email: email ?? this.email,
       phone: phone ?? this.phone,
+      isEmailVerified: isEmailVerified ?? this.isEmailVerified,
+      isPhoneVerified: isPhoneVerified ?? this.isPhoneVerified,
       isLoading: isLoading ?? this.isLoading,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
@@ -117,6 +125,8 @@ class AuthController extends Notifier<AuthState> {
           userId: user.id,
           email: user.email,
           phone: user.phone ?? user.userMetadata?['phone']?.toString(),
+          isEmailVerified: user.emailConfirmedAt != null,
+          isPhoneVerified: user.phoneConfirmedAt != null,
           isLoading: false,
         );
       }
@@ -138,7 +148,10 @@ class AuthController extends Notifier<AuthState> {
       shopName: 'Urban Gents Barber',
       isAuthenticated: true,
       userId: 'mock-customer-1',
+      email: 'jerry@glamq.in',
       phone: '+91 98765 00001',
+      isEmailVerified: true,
+      isPhoneVerified: true,
       isLoading: false,
     );
   }
@@ -210,6 +223,8 @@ class AuthController extends Notifier<AuthState> {
           userName: name.isNotEmpty && name != 'Guest' ? name : 'Customer',
           role: roleToPreserve,
           shopName: shopNameToPreserve,
+          isEmailVerified: user.emailConfirmedAt != null,
+          isPhoneVerified: user.phoneConfirmedAt != null,
           isLoading: false,
           clearError: true,
         );
@@ -281,6 +296,8 @@ class AuthController extends Notifier<AuthState> {
           userName: user.userMetadata?['name']?.toString() ?? 'Customer',
           role: resolved.role,
           shopName: resolved.role == UserRole.shopOwner ? (resolved.shopName ?? '') : '',
+          isEmailVerified: user.emailConfirmedAt != null,
+          isPhoneVerified: user.phoneConfirmedAt != null,
           isLoading: false,
           clearError: true,
         );
@@ -289,10 +306,13 @@ class AuthController extends Notifier<AuthState> {
       state = state.copyWith(isLoading: false, errorMessage: 'Sign-in failed.');
       return false;
     } on AuthException catch (e) {
-      state = state.copyWith(isLoading: false, errorMessage: e.message);
+      state = state.copyWith(isLoading: false, errorMessage: _sanitizeAuthError(e.message));
       return false;
     } catch (e) {
-      state = state.copyWith(isLoading: false, errorMessage: 'Unexpected sign-in error: $e');
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: _formatNonSensitiveError(e, isSignUp: false),
+      );
       return false;
     }
   }
@@ -378,10 +398,156 @@ class AuthController extends Notifier<AuthState> {
       );
       return false;
     } on AuthException catch (e) {
-      state = state.copyWith(isLoading: false, errorMessage: e.message);
+      state = state.copyWith(isLoading: false, errorMessage: _sanitizeAuthError(e.message));
       return false;
     } catch (e) {
-      state = state.copyWith(isLoading: false, errorMessage: 'Unexpected sign-up error: $e');
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: _formatNonSensitiveError(e, isSignUp: true),
+      );
+      return false;
+    }
+  }
+
+  String _sanitizeAuthError(String message) {
+    if (message.contains('http://') ||
+        message.contains('https://') ||
+        message.contains('apikey') ||
+        message.contains('token') ||
+        message.contains('grant_type')) {
+      return 'Authentication failed. Please check your credentials and try again.';
+    }
+    return message;
+  }
+
+  String _formatNonSensitiveError(Object error, {required bool isSignUp}) {
+    final str = error.toString();
+    if (str.contains('Failed to fetch') ||
+        str.contains('ClientException') ||
+        str.contains('SocketException') ||
+        str.contains('Connection refused') ||
+        str.contains('NetworkError') ||
+        str.contains('HandshakeException')) {
+      return 'Unable to reach the authentication server. Please check your network connection or verify that the local backend is running.';
+    }
+    if (str.contains('TimeoutException') || str.contains('timed out')) {
+      return 'Authentication request timed out. Please check your connection and retry.';
+    }
+    final action = isSignUp ? 'sign-up' : 'sign-in';
+    return 'An unexpected error occurred during $action. Please try again.';
+  }
+
+  /// Updates profile details (name, phone) for the current authenticated user.
+  ///
+  /// In Supabase mode, persists changes to auth.users user_metadata via GoTrue.
+  /// In offline mock mode, updates the local AuthState.
+  Future<bool> updateProfile({
+    required String name,
+    String? phone,
+  }) async {
+    if (state.isLoading) return false;
+    final client = ref.read(supabaseClientProvider);
+    final isInitialized = ref.read(isSupabaseInitializedProvider);
+
+    final cleanName = name.trim();
+    final cleanPhone = phone?.trim();
+
+    if (!isInitialized || client == null || state.isMockSession) {
+      // Mock mode persistence
+      state = state.copyWith(
+        userName: cleanName.isNotEmpty ? cleanName : state.userName,
+        phone: cleanPhone != null && cleanPhone.isNotEmpty ? cleanPhone : state.phone,
+        isLoading: false,
+        clearError: true,
+      );
+      return true;
+    }
+
+    state = state.copyWith(isLoading: true, clearError: true);
+
+    try {
+      final updateData = <String, dynamic>{
+        'name': cleanName,
+        if (cleanPhone != null && cleanPhone.isNotEmpty) 'phone': cleanPhone,
+      };
+
+      final response = await client.auth.updateUser(
+        UserAttributes(data: updateData),
+      );
+
+      if (response.user != null) {
+        state = state.copyWith(
+          userName: cleanName,
+          phone: cleanPhone ?? state.phone,
+          isLoading: false,
+          clearError: true,
+        );
+        return true;
+      }
+
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: 'Unable to update profile. Please try again.',
+      );
+      return false;
+    } on AuthException catch (e) {
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: _sanitizeAuthError(e.message),
+      );
+      return false;
+    } catch (e) {
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: _formatNonSensitiveError(e, isSignUp: false),
+      );
+      return false;
+    }
+  }
+
+  /// Updates password securely for the currently authenticated user.
+  ///
+  /// In Supabase mode, updates credentials via GoTrue.
+  /// In offline mock mode, completes with success.
+  Future<bool> changePassword({
+    required String newPassword,
+  }) async {
+    if (state.isLoading) return false;
+    final client = ref.read(supabaseClientProvider);
+    final isInitialized = ref.read(isSupabaseInitializedProvider);
+
+    if (!isInitialized || client == null || state.isMockSession) {
+      return true;
+    }
+
+    state = state.copyWith(isLoading: true, clearError: true);
+
+    try {
+      final response = await client.auth.updateUser(
+        UserAttributes(password: newPassword),
+      );
+
+      if (response.user != null) {
+        state = state.copyWith(isLoading: false, clearError: true);
+        return true;
+      }
+
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: 'Unable to update password. Please try again.',
+      );
+      return false;
+    } on AuthException catch (e) {
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: _sanitizeAuthError(e.message),
+      );
+      return false;
+    } catch (e) {
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: _formatNonSensitiveError(e, isSignUp: false),
+      );
       return false;
     }
   }
@@ -406,7 +572,10 @@ class AuthController extends Notifier<AuthState> {
       shopName: 'Urban Gents Barber',
       isAuthenticated: true,
       userId: 'mock-customer-1',
+      email: 'jerry@glamq.in',
       phone: '+91 98765 00001',
+      isEmailVerified: true,
+      isPhoneVerified: true,
       isLoading: false,
     );
     return true;
@@ -485,7 +654,7 @@ class AuthController extends Notifier<AuthState> {
       isLoading: false,
     );
 
-    // Invalidate private customer cart state on sign out
+    // Invalidate private customer cart on sign out
     ref.read(customerCartProvider.notifier).clearCart();
   }
 }

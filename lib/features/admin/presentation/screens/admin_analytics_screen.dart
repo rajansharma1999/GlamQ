@@ -74,12 +74,12 @@ class AdminAnalyticsScreen extends ConsumerWidget {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          'Active Fee Policies',
+                          'Platform Fee Policy Model',
                           style: AppTypography.titleMedium(AppColors.textPrimary),
                         ),
                         const GlamStatusChip(
-                          label: 'Configured',
-                          variant: GlamStatusVariant.success,
+                          label: 'Development Estimate',
+                          variant: GlamStatusVariant.info,
                         ),
                       ],
                     ),
@@ -142,8 +142,8 @@ class AdminAnalyticsScreen extends ConsumerWidget {
               AppSpacing.gapVerticalMd,
 
               const GlamSectionHeader(
-                title: 'Authoritative Platform Revenue',
-                subtitle: 'Mathematical reconciliation across all booking events',
+                title: 'Demo Single-Shop Financial Preview',
+                subtitle: 'Estimated calculations based on local demo salon state (not platform-wide)',
               ),
               AppSpacing.gapVerticalSm,
               GlamCard(
@@ -151,11 +151,11 @@ class AdminAnalyticsScreen extends ConsumerWidget {
                 child: Column(
                   children: [
                     _buildLedgerRow(
-                      'Platform Completion Fees (${earnings.completedBookingsCount} completed bookings × ₹$feeRupees)',
+                      'Platform Completion Fees (Demo: ${earnings.completedBookingsCount} bookings × ₹$feeRupees)',
                       earnings.platformFeesFormatted,
                     ),
                     _buildLedgerRow(
-                      'Customer Cancellation Fees (${earnings.cancellationFeesCount} eligible cancellations × ₹$cancelFeeRupees)',
+                      'Customer Cancellation Fees (Policy Estimate: ${earnings.cancellationFeesCount} cancellations × ₹$cancelFeeRupees)',
                       earnings.cancellationFeesFormatted,
                     ),
                     if (earnings.totalPlatformFeeReversalsPaise > 0)
@@ -166,22 +166,22 @@ class AdminAnalyticsScreen extends ConsumerWidget {
                       ),
                     const Divider(height: 16),
                     _buildLedgerRow(
-                      'Total Platform Revenue (Retained by GlamQ)',
+                      'Estimated Platform Revenue (Demo Preview)',
                       earnings.totalPlatformRevenueFormatted,
                       isTotal: true,
                     ),
                     const Divider(height: 16),
                     _buildLedgerRow(
-                      'Outstanding Merchant Fees (Direct-to-Shop collections)',
+                      'Estimated Merchant Fee Liability (Uncollected)',
                       earnings.platformFeesOwedFormatted,
                     ),
                     _buildLedgerRow(
-                      'Prepaid Online Collections (GlamQ-collected)',
-                      earnings.glamQCollectedFormatted,
+                      'Prepaid Online Collections (Gateway Inactive)',
+                      'Unavailable',
                     ),
                     _buildLedgerRow(
-                      'Net Online Payout Liability to Merchant',
-                      earnings.onlinePayoutFormatted,
+                      'Estimated Online Value (Gateway Inactive)',
+                      'Unavailable',
                     ),
                   ],
                 ),

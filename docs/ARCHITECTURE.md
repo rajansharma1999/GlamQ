@@ -186,3 +186,31 @@ GlamQ is designed to support diverse business categories:
 - A **Grocery** requires catalog browsing, shopping cart, and fulfillment.
 
 By decoupling the **Interaction Model** from the core shop entity, the shop table can specify its interaction type (e.g. `interaction_model: 'appointment_queue'`). The Flutter app dynamically presents the corresponding workflow router without forcing every business into an appointment flow.
+
+---
+
+## 8. Customer Account & Extended Persistence Schema Design
+
+Customer personal details (`name`, `phone`) remain authoritative in `auth.users.user_metadata`. Cross-device customer preferences, saved favorites, addresses, and notification settings are backed by dedicated PostgreSQL tables with strict Row-Level Security (RLS) and database-level concurrency safeguards.
+
+### 8.1. Saved Shops (`public.customer_saved_shops`)
+- **Primary Table**: `public.customer_saved_shops`
+- **Keys & Constraints**: Foreign keys to `auth.users(id)` and `public.shops(id)` (`ON DELETE CASCADE`), unique composite constraint `uq_customer_saved_shop UNIQUE(customer_id, shop_id)` preventing duplicate saves.
+- **Row-Level Security**: Default-deny with authenticated policies restricting `SELECT`, `INSERT`, and `DELETE` strictly to `auth.uid() = customer_id`.
+- **Flutter Presentation**: Optimistic add/remove with automatic rollback on network failure and dynamic connectivity banner.
+
+### 8.2. Saved Addresses (`public.customer_addresses`)
+- **Primary Table**: `public.customer_addresses`
+- **Fields**: `id`, `customer_id`, `label`, `address_type` (`'home'`, `'work'`, `'other'`), `recipient_name`, `recipient_phone`, `address_line1`, `address_line2`, `city`, `state`, `postal_code`, `landmark`, `delivery_instructions`, `is_default`, `created_at`, `updated_at`.
+- **Concurrency & Invariant Protections**:
+  1. **Partial Unique Index**: `uq_customer_addresses_single_default ON public.customer_addresses(customer_id) WHERE (is_default = true)` guarantees at most one default address per customer at the storage engine level.
+  2. **Automated Trigger**: `trg_customer_default_address` fires `BEFORE INSERT OR UPDATE` on `WHEN (NEW.is_default = true)` to atomically set `is_default = false` for any prior default addresses of the caller.
+  3. **Atomic RPC**: `public.set_customer_default_address(p_address_id UUID)` provides a transactional row-locked update (`FOR UPDATE`) with explicit ownership validation (`auth.uid() = customer_id`).
+- **Riverpod State Management**: `CustomerAddressesNotifier` uses an `_activeWrites` counter to prevent background `loadAddresses` microtasks from overwriting optimistic in-flight edits.
+
+### 8.3. Notification Preferences (`public.customer_notification_preferences`)
+- **Primary Table**: `public.customer_notification_preferences`
+- **Fields**: `customer_id` (PK, references `auth.users(id)`), `booking_confirmations`, `appointment_reminders`, `turn_approaching_alerts`, `promotional_updates`, `email_receipts`, `updated_at`.
+- **Row-Level Security**: Full `ALL` access restricted strictly to `auth.uid() = customer_id`.
+- **Flutter Presentation**: Optimistic toggle switches with error SnackBar notifications and automatic rollback on network failure.
+

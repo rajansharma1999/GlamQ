@@ -216,10 +216,7 @@ class _ShopOwnerBookingsScreenState
       statusLabel = 'Upcoming';
     }
 
-    final hour = booking.scheduledTime.hour > 12 ? booking.scheduledTime.hour - 12 : booking.scheduledTime.hour;
-    final minute = booking.scheduledTime.minute == 0 ? '00' : '${booking.scheduledTime.minute}';
-    final amPm = booking.scheduledTime.hour >= 12 ? 'PM' : 'AM';
-    final formattedTime = '${hour.toString().padLeft(2, '0')}:$minute $amPm';
+    final formattedDateTime = booking.scheduledDateTimeFormatted;
 
     return GlamCard(
       padding: AppSpacing.paddingAllMd,
@@ -334,18 +331,27 @@ class _ShopOwnerBookingsScreenState
           // Operational Details
           Row(
             children: [
-              const Icon(Icons.access_time, size: 14, color: AppColors.textSecondary),
+              const Icon(Icons.calendar_today_outlined, size: 14, color: AppColors.primary),
               AppSpacing.gapHorizontalXxs,
-              Text(
-                formattedTime,
-                style: AppTypography.bodySmall(AppColors.textPrimary),
+              Expanded(
+                child: Text(
+                  formattedDateTime,
+                  style: AppTypography.bodySmall(AppColors.textPrimary).copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-              const Spacer(),
+              AppSpacing.gapHorizontalXs,
               const Icon(Icons.person_outline, size: 14, color: AppColors.textSecondary),
               AppSpacing.gapHorizontalXxs,
-              Text(
-                'Stylist: ${booking.stylistName}',
-                style: AppTypography.bodySmall(AppColors.textSecondary),
+              Flexible(
+                child: Text(
+                  'Stylist: ${booking.stylistName}',
+                  style: AppTypography.bodySmall(AppColors.textSecondary),
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                ),
               ),
             ],
           ),
@@ -367,14 +373,14 @@ class _ShopOwnerBookingsScreenState
               AppSpacing.gapHorizontalXs,
               if (booking.bookingStatus == BookingLifecycleStatus.completed)
                 Text(
-                  'Platform Fee: ${AppConstants.currencySymbol}${AppConstants.initialPlatformFee.toInt()}',
+                  'Est. Platform Fee: ${AppConstants.currencySymbol}${AppConstants.initialPlatformFee.toInt()}',
                   style: AppTypography.caption(AppColors.secondaryDark).copyWith(fontWeight: FontWeight.bold),
                 )
               else if (booking.bookingStatus == BookingLifecycleStatus.cancelled) ...[
                 if (booking.cancellationFeeEligible)
                   Text(
-                    'Cancel Fee: ${booking.cancellationFeeFormatted}',
-                    style: AppTypography.caption(AppColors.error).copyWith(fontWeight: FontWeight.bold),
+                    'Late Cancellation (Policy Eligible)',
+                    style: AppTypography.caption(AppColors.warning).copyWith(fontWeight: FontWeight.bold),
                   )
                 else
                   Text(
@@ -565,9 +571,9 @@ class _ShopOwnerBookingsScreenState
       return Align(
         alignment: Alignment.centerRight,
         child: TextButton.icon(
-          onPressed: isBusy ? null : () => _confirmRefundBooking(context, booking, notifier),
-          icon: const Icon(Icons.undo, size: 16, color: AppColors.error),
-          label: Text('Issue Refund', style: AppTypography.button(AppColors.error)),
+          onPressed: () => _showRefundNoticeDialog(context, booking),
+          icon: const Icon(Icons.info_outline, size: 16, color: AppColors.textSecondary),
+          label: Text('Refund Info', style: AppTypography.button(AppColors.textSecondary)),
         ),
       );
     }
@@ -591,16 +597,16 @@ class _ShopOwnerBookingsScreenState
             Text('Complete service for Token ${booking.token} (${booking.customerName})?'),
             AppSpacing.gapVerticalSm,
             Text(
-              'Gross Revenue: ${booking.finalPriceFormatted}',
+              'Booking Value: ${booking.finalPriceFormatted}',
               style: AppTypography.bodySmall(AppColors.textPrimary).copyWith(fontWeight: FontWeight.bold),
             ),
             Text(
-              'GlamQ Platform Fee: ${AppConstants.currencySymbol}${AppConstants.initialPlatformFee.toInt()}',
+              'Platform Fee (Policy Estimate): ${AppConstants.currencySymbol}${AppConstants.initialPlatformFee.toInt()}',
               style: AppTypography.bodySmall(AppColors.secondaryDark),
             ),
             AppSpacing.gapVerticalXs,
             Text(
-              'This completes the booking and records ₹${booking.finalPricePaise / 100} in gross revenue.',
+              'This marks the service completed. The customer settles ${booking.finalPriceFormatted} directly at your counter.',
               style: AppTypography.caption(AppColors.textSecondary),
             ),
           ],
@@ -698,24 +704,33 @@ class _ShopOwnerBookingsScreenState
     );
   }
 
-  void _confirmRefundBooking(
+  void _showRefundNoticeDialog(
     BuildContext context,
     ShopBooking booking,
-    ShopOwnerNotifier notifier,
   ) {
+    final refundNoticeText = switch (booking.paymentMethod) {
+      PaymentCollectionMethod.directToShop =>
+        'This booking was scheduled for direct payment at your salon counter (Cash/UPI). GlamQ cannot verify offline payment exchanges or process refunds. Any agreed refund or price adjustment for Token ${booking.token} must be handled directly with the customer.',
+      PaymentCollectionMethod.glamQCollected =>
+        'This booking uses the historical GlamQ online-payment method. Online payment and in-app refund processing are currently unavailable. Check the actual payment arrangement before agreeing on any refund or adjustment for Token ${booking.token}.',
+    };
+
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Issue Refund?'),
+        title: const Text('Refund Policy Notice'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Issue a full refund of ${booking.finalPriceFormatted} to ${booking.customerName}?'),
-            AppSpacing.gapVerticalXs,
             Text(
-              'Under the fee reversal policy, platform fee of ${AppConstants.currencySymbol}${AppConstants.initialPlatformFee.toInt()} will be credited back.',
-              style: AppTypography.caption(AppColors.textSecondary),
+              'Refund processing is not available yet.',
+              style: AppTypography.bodyMedium(AppColors.textPrimary).copyWith(fontWeight: FontWeight.bold),
+            ),
+            AppSpacing.gapVerticalSm,
+            Text(
+              refundNoticeText,
+              style: AppTypography.bodySmall(AppColors.textSecondary),
             ),
           ],
         ),
@@ -723,19 +738,6 @@ class _ShopOwnerBookingsScreenState
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
             child: const Text('Close'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppColors.error),
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              final success = notifier.refundBooking(booking.id);
-              if (success) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Issued refund for ${booking.customerName}. Fee adjusted.')),
-                );
-              }
-            },
-            child: const Text('Confirm Refund'),
           ),
         ],
       ),

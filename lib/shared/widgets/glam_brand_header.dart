@@ -7,10 +7,8 @@ import '../../core/constants/app_constants.dart';
 
 /// Text-based brand treatment for GlamQ.
 ///
-/// Concept: Glam + Queue.
-/// The "Glam" is rendered in deep authoritative navy, while the "Q"
-/// incorporates a warm amber queue token dot/badge to subtly communicate
-/// appointment booking and turn tracking.
+/// Approved brand identity:
+/// GlamQ — Your Time. Your Turn.
 class GlamBrandHeader extends StatelessWidget {
   final bool showTagline;
   final bool isCompact;
@@ -29,48 +27,58 @@ class GlamBrandHeader extends StatelessWidget {
     final qColor = isDarkBackground ? AppColors.secondaryLight : AppColors.secondary;
 
     if (isCompact) {
+      final brandText = RichText(
+        text: TextSpan(
+          style: AppTypography.titleLarge(glamColor).copyWith(
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.5,
+          ),
+          children: [
+            const TextSpan(text: 'Glam'),
+            TextSpan(
+              text: 'Q',
+              style: TextStyle(
+                color: qColor,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ],
+        ),
+      );
+
+      if (!showTagline) {
+        return brandText;
+      }
+
       return Row(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          RichText(
-            text: TextSpan(
-              style: AppTypography.titleLarge(glamColor).copyWith(
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.5,
-              ),
-              children: [
-                const TextSpan(text: 'Glam'),
-                TextSpan(
-                  text: 'Q',
-                  style: TextStyle(
-                    color: qColor,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-              ],
+          brandText,
+          AppSpacing.gapHorizontalXs,
+          Text(
+            '—',
+            style: TextStyle(
+              color: isDarkBackground
+                  ? AppColors.textInverse.withValues(alpha: 0.6)
+                  : AppColors.textSecondary,
+              fontWeight: FontWeight.w400,
+              fontSize: 14,
             ),
           ),
-          AppSpacing.gapHorizontalXxs,
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-            decoration: BoxDecoration(
-              color: isDarkBackground
-                  ? AppColors.secondaryDark.withValues(alpha: 0.35)
-                  : AppColors.secondaryContainer,
-              border: isDarkBackground
-                  ? Border.all(color: AppColors.secondaryLight.withValues(alpha: 0.6), width: 0.8)
-                  : null,
-              borderRadius: AppRadius.borderPill,
-            ),
+          AppSpacing.gapHorizontalXs,
+          Flexible(
             child: Text(
-              'QUEUE',
-              style: AppTypography.labelSmall(
-                isDarkBackground ? AppColors.secondaryLight : AppColors.secondaryDark,
+              AppConstants.appTagline,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.labelMedium(
+                isDarkBackground
+                    ? AppColors.textInverse.withValues(alpha: 0.9)
+                    : AppColors.textSecondary,
               ).copyWith(
-                fontSize: 9,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.5,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.2,
               ),
             ),
           ),

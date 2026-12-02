@@ -11,6 +11,7 @@ class CustomerCartItem {
   final int durationMinutes;
   final String category;
   final String? description;
+  final String? resourceId;
 
   const CustomerCartItem({
     required this.serviceId,
@@ -19,11 +20,12 @@ class CustomerCartItem {
     required this.durationMinutes,
     required this.category,
     this.description,
+    this.resourceId,
   });
 
   String get priceFormatted => ShopBooking.formatPaise(pricePaise);
 
-  BookingServiceItem toBookingServiceItem({String? stylist}) {
+  BookingServiceItem toBookingServiceItem({String? stylist, String? resource}) {
     return BookingServiceItem(
       serviceId: serviceId,
       serviceName: serviceName,
@@ -31,6 +33,7 @@ class CustomerCartItem {
       durationMinutes: durationMinutes,
       category: category,
       stylistName: stylist,
+      resourceId: resource ?? resourceId,
     );
   }
 
@@ -83,6 +86,18 @@ class CustomerCart {
   bool get isNotEmpty => items.isNotEmpty;
   int get itemCount => items.length;
 
+  /// Whether all items explicitly specify a resource (v2 resource-aware booking).
+  bool get isResourceAware =>
+      items.isNotEmpty && items.every((i) => i.resourceId != null && i.resourceId!.trim().isNotEmpty);
+
+  /// Whether no items specify a resource (legacy auto-allocation).
+  bool get isLegacyAutoAllocation =>
+      items.every((i) => i.resourceId == null || i.resourceId!.trim().isEmpty);
+
+  /// Whether the cart has an invalid mixed state (some items with resource, some without).
+  bool get hasMixedResourceAssignments =>
+      items.isNotEmpty && !isResourceAware && !isLegacyAutoAllocation;
+
   /// Combined estimated duration in minutes across all selected services.
   int get combinedDurationMinutes =>
       items.fold<int>(0, (sum, item) => sum + item.durationMinutes);
@@ -120,10 +135,23 @@ class CustomerCart {
 
   String get totalPayableFormatted => ShopBooking.formatPaise(totalPayablePaise);
 
+  /// Formatted appointment date and time for the cart (or null if unselected).
+  String? get scheduledDateTimeFormatted {
+    if (scheduledTime == null) return null;
+    final h = scheduledTime!.hour > 12
+        ? scheduledTime!.hour - 12
+        : (scheduledTime!.hour == 0 ? 12 : scheduledTime!.hour);
+    final m = scheduledTime!.minute.toString().padLeft(2, '0');
+    final amPm = scheduledTime!.hour >= 12 ? 'PM' : 'AM';
+    final d = scheduledTime!.day.toString().padLeft(2, '0');
+    final mo = scheduledTime!.month.toString().padLeft(2, '0');
+    return '$d/$mo/${scheduledTime!.year} • $h:$m $amPm';
+  }
+
   /// Mandatory disclosed cancellation policy for GlamQ.
   static String get cancellationPolicyDisclosure =>
-      'Cancellation Policy: Free cancellation before the shop confirms your slot. '
-      'A ₹${AppConstants.initialCancellationFee.toInt()} cancellation fee applies if cancelled after confirmation.';
+      'Cancellation Policy: Free cancellation before salon confirmation or up to 1 hour before scheduled service. '
+      'A ₹${AppConstants.initialCancellationFee.toInt()} late-cancellation policy applies within 1 hour of appointment.';
 
   bool containsService(String serviceId) =>
       items.any((item) => item.serviceId == serviceId);
@@ -136,6 +164,7 @@ class CustomerCart {
     PaymentCollectionMethod? paymentMethod,
     String? selectedStylist,
     DateTime? scheduledTime,
+    bool clearScheduledTime = false,
     int? discountPaise,
     DiscountFundingSource? discountSource,
     int? applicableTaxPaise,
@@ -149,7 +178,7 @@ class CustomerCart {
       items: items ?? this.items,
       paymentMethod: paymentMethod ?? this.paymentMethod,
       selectedStylist: selectedStylist ?? this.selectedStylist,
-      scheduledTime: scheduledTime ?? this.scheduledTime,
+      scheduledTime: clearScheduledTime ? null : (scheduledTime ?? this.scheduledTime),
       discountPaise: discountPaise ?? this.discountPaise,
       discountSource: discountSource ?? this.discountSource,
       applicableTaxPaise: applicableTaxPaise ?? this.applicableTaxPaise,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,14 +12,18 @@ import 'package:glamq/features/booking/presentation/providers/booking_repository
 import 'package:glamq/features/customer/domain/models/customer_cart.dart';
 import 'package:glamq/features/customer/presentation/providers/customer_cart_provider.dart';
 import 'package:glamq/features/customer/presentation/screens/customer_bookings_screen.dart';
+import 'package:glamq/features/customer/presentation/screens/customer_home_screen.dart';
 import 'package:glamq/features/shop_owner/domain/models/shop_booking.dart';
 import 'package:glamq/features/shop_owner/presentation/providers/shop_owner_provider.dart';
+import 'package:glamq/shared/widgets/glam_error_state.dart';
+import 'package:glamq/shared/widgets/glam_loading_indicator.dart';
 
 // Fails-on-demand mock remote data source for testing failure handling
 class FailingBookingRemoteDataSource implements BookingRemoteDataSource {
   final bool shouldFail;
+  final ServerException? exception;
 
-  FailingBookingRemoteDataSource({this.shouldFail = true});
+  FailingBookingRemoteDataSource({this.shouldFail = true, this.exception});
 
   @override
   Future<ShopBooking> createCustomerBooking({
@@ -34,7 +39,7 @@ class FailingBookingRemoteDataSource implements BookingRemoteDataSource {
     String? idempotencyKey,
   }) async {
     if (shouldFail) {
-      throw const ServerException(message: 'Database connection timeout.');
+      throw exception ?? const ServerException(message: 'Database connection timeout.');
     }
     return ShopBooking(
       id: 'bk-success',
@@ -96,6 +101,67 @@ class FailingBookingRemoteDataSource implements BookingRemoteDataSource {
   Future<ShopBooking> acceptBooking({required String bookingId}) async {
     throw const ServerException(message: 'Cannot accept booking.');
   }
+
+  @override
+  Future<ShopBooking> rescheduleBooking({
+    required String bookingId,
+    required DateTime newScheduledTime,
+  }) async {
+    throw exception ?? const ServerException(message: 'Cannot reschedule booking.');
+  }
+
+  @override
+  Future<void> setShopScheduleOverride({
+    required String shopId,
+    required DateTime overrideDate,
+    required bool isClosed,
+    String? openingTime,
+    String? closingTime,
+    String? reason,
+  }) async {}
+
+  @override
+  Future<void> deleteShopScheduleOverride({
+    required String shopId,
+    required DateTime overrideDate,
+  }) async {}
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchShopScheduleOverrides({
+    required String shopId,
+  }) async => [];
+
+  @override
+  Future<Map<String, dynamic>> blockShopTimeSlot({
+    required String shopId,
+    required DateTime startTime,
+    required DateTime endTime,
+    required String reason,
+    String? resourceId,
+  }) async {
+    if (shouldFail) {
+      throw const ServerException(message: 'Database connection timeout.');
+    }
+    return {'id': 'mock-block-1'};
+  }
+
+  @override
+  Future<void> unblockShopTimeSlot({
+    required String shopId,
+    String? slotId,
+    DateTime? startTime,
+  }) async {
+    if (shouldFail) {
+      throw const ServerException(message: 'Database connection timeout.');
+    }
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchShopBlockedIntervals({
+    required String shopId,
+    DateTime? startDate,
+    DateTime? endDate,
+  }) async => [];
 }
 
 void main() {
@@ -114,7 +180,7 @@ void main() {
         customerName: 'Jerry',
         customerPhone: '+91 98765 00001',
         items: items,
-        scheduledTime: DateTime(2026, 10, 15, 14, 0),
+        scheduledTime: DateTime.now().add(const Duration(days: 2)),
         paymentMethod: PaymentCollectionMethod.directToShop,
         idempotencyKey: 'key-1',
       );
@@ -145,7 +211,7 @@ void main() {
         customerName: 'Ananya',
         customerPhone: '+91 98765 00002',
         items: items,
-        scheduledTime: DateTime(2026, 10, 15, 15, 0),
+        scheduledTime: DateTime.now().add(const Duration(days: 2)),
         paymentMethod: PaymentCollectionMethod.glamQCollected,
         idempotencyKey: 'idemp-duplicate-test',
       );
@@ -159,7 +225,7 @@ void main() {
         customerName: 'Ananya',
         customerPhone: '+91 98765 00002',
         items: items,
-        scheduledTime: DateTime(2026, 10, 15, 15, 0),
+        scheduledTime: DateTime.now().add(const Duration(days: 2)),
         paymentMethod: PaymentCollectionMethod.glamQCollected,
         idempotencyKey: 'idemp-duplicate-test',
       );
@@ -183,7 +249,7 @@ void main() {
         customerName: 'Pooja',
         customerPhone: '+91 98765 00003',
         items: items,
-        scheduledTime: DateTime(2026, 10, 16, 11, 0),
+        scheduledTime: DateTime.now().add(const Duration(days: 2)),
         paymentMethod: PaymentCollectionMethod.directToShop,
       );
 
@@ -204,21 +270,119 @@ void main() {
         customerName: 'Jerry',
         customerPhone: '+91 98765 00001',
         items: const [BookingServiceItem(serviceId: 's1', serviceName: 'Haircut', pricePaise: 35000, durationMinutes: 30)],
-        scheduledTime: DateTime(2026, 10, 16, 10, 0),
+        scheduledTime: DateTime.now().add(const Duration(minutes: 30)),
         paymentMethod: PaymentCollectionMethod.directToShop,
       );
 
-      final cancelled = await repo.cancelBooking(
+      // Verify that directToShop starts in pending approval
+      expect(booking.bookingStatus, equals(BookingLifecycleStatus.pending));
+
+      // 1. Cancellation before shop approval is Free even within 1 hour
+      final cancelledBeforeApproval = await repo.cancelBooking(
         bookingId: booking.id,
         cancelledBy: BookingCancellationParty.customer,
         reason: 'Change of plans',
       );
+      expect(cancelledBeforeApproval.bookingStatus, equals(BookingLifecycleStatus.cancelled));
+      expect(cancelledBeforeApproval.cancellationFeeEligible, isFalse);
+      expect(cancelledBeforeApproval.cancellationFeePaise, equals(0));
 
-      expect(cancelled.bookingStatus, equals(BookingLifecycleStatus.cancelled));
-      expect(cancelled.cancelledBy, equals(BookingCancellationParty.customer));
-      expect(cancelled.cancellationFeeEligible, isTrue);
-      expect(cancelled.cancellationFeePaise, equals(200)); // ₹2 = 200 paise
-      expect(cancelled.cancellationFeeFormatted, equals('₹2'));
+      // 2. Cancellation after explicit approval within 1 hour is late-cancellation eligible
+      final booking2 = await repo.createBooking(
+        shopId: 'shop-1',
+        shopName: 'Urban Gents',
+        customerName: 'Jerry',
+        customerPhone: '+91 98765 00001',
+        items: const [BookingServiceItem(serviceId: 's1', serviceName: 'Haircut', pricePaise: 35000, durationMinutes: 30)],
+        scheduledTime: DateTime.now().add(const Duration(minutes: 30)),
+        paymentMethod: PaymentCollectionMethod.directToShop,
+      );
+      await repo.acceptBooking(booking2.id);
+
+      final cancelledAfterApproval = await repo.cancelBooking(
+        bookingId: booking2.id,
+        cancelledBy: BookingCancellationParty.customer,
+        reason: 'Change of plans',
+      );
+      expect(cancelledAfterApproval.bookingStatus, equals(BookingLifecycleStatus.cancelled));
+      expect(cancelledAfterApproval.cancellationFeeEligible, isTrue);
+      expect(cancelledAfterApproval.cancellationFeePaise, equals(0)); // Deferred/inactive
+    });
+
+    test('MockBookingRepository.createBooking rejects appointment scheduled in the past', () async {
+      final repo = MockBookingRepository();
+
+      const items = [
+        BookingServiceItem(serviceId: 's1', serviceName: 'Haircut', pricePaise: 35000, durationMinutes: 30),
+      ];
+
+      expect(
+        () => repo.createBooking(
+          shopId: 'shop-urban',
+          shopName: 'Urban Gents Barber',
+          customerName: 'Jerry',
+          customerPhone: '+91 98765 00001',
+          items: items,
+          scheduledTime: DateTime.now().subtract(const Duration(minutes: 15)),
+          paymentMethod: PaymentCollectionMethod.directToShop,
+        ),
+        throwsA(isA<ServerFailure>().having(
+          (e) => e.message,
+          'message',
+          equals('Appointment time must be in the future.'),
+        )),
+      );
+    });
+
+    test('MockBookingRepository.createBooking rejects appointment scheduled at or before the current moment', () async {
+      final repo = MockBookingRepository();
+
+      const items = [
+        BookingServiceItem(serviceId: 's1', serviceName: 'Haircut', pricePaise: 35000, durationMinutes: 30),
+      ];
+
+      final exactNow = DateTime.now();
+
+      expect(
+        () => repo.createBooking(
+          shopId: 'shop-urban',
+          shopName: 'Urban Gents Barber',
+          customerName: 'Jerry',
+          customerPhone: '+91 98765 00001',
+          items: items,
+          scheduledTime: exactNow,
+          paymentMethod: PaymentCollectionMethod.directToShop,
+        ),
+        throwsA(isA<ServerFailure>().having(
+          (e) => e.message,
+          'message',
+          equals('Appointment time must be in the future.'),
+        )),
+      );
+    });
+
+    test('MockBookingRepository.createBooking accepts appointment scheduled strictly in the future', () async {
+      final repo = MockBookingRepository();
+
+      const items = [
+        BookingServiceItem(serviceId: 's1', serviceName: 'Haircut', pricePaise: 35000, durationMinutes: 30),
+      ];
+
+      final futureTime = DateTime.now().add(const Duration(hours: 2));
+
+      final booking = await repo.createBooking(
+        shopId: 'shop-urban',
+        shopName: 'Urban Gents Barber',
+        customerName: 'Jerry',
+        customerPhone: '+91 98765 00001',
+        items: items,
+        scheduledTime: futureTime,
+        paymentMethod: PaymentCollectionMethod.directToShop,
+      );
+
+      expect(booking.id, startsWith('bk-mock-'));
+      expect(booking.scheduledTime, equals(futureTime));
+      expect(repo.count, equals(1));
     });
 
     test('Failed database write maps to ServerFailure cleanly', () async {
@@ -268,6 +432,9 @@ void main() {
 
       expect(container.read(customerCartProvider).itemCount, equals(2));
 
+      // Set explicit appointment date & time in future
+      cartNotifier.setScheduledTime(DateTime.now().add(const Duration(days: 2)));
+
       // Asynchronous checkout
       final booking = await cartNotifier.checkoutAsync(
         customerName: 'Rajan',
@@ -315,6 +482,9 @@ void main() {
 
       expect(container.read(customerCartProvider).itemCount, equals(1));
 
+      // Set explicit appointment date & time in future
+      cartNotifier.setScheduledTime(DateTime.now().add(const Duration(days: 2)));
+
       // Attempt checkout with failing repository
       expect(
         () async => await cartNotifier.checkoutAsync(
@@ -344,7 +514,7 @@ void main() {
         serviceName: 'Hair Wash + Facial',
         serviceDurationMinutes: 65,
         stylistName: 'Meera',
-        scheduledTime: DateTime.now(),
+        scheduledTime: DateTime.now().add(const Duration(minutes: 30)),
         bookingStatus: BookingLifecycleStatus.confirmed,
         queueStatus: QueueLifecycleStatus.notCheckedIn,
         items: const [
@@ -384,15 +554,15 @@ void main() {
 
       expect(find.text('Cancel Appointment?'), findsOneWidget);
       expect(find.textContaining('Glamour Lounge for Token #Q-42'), findsOneWidget);
-      expect(find.text('Cancellation Fee Applies'), findsOneWidget);
-      expect(find.textContaining('cancelling after shop confirmation incurs a ₹2 cancellation fee'), findsOneWidget);
+      expect(find.text('Late Cancellation Notice'), findsOneWidget);
+      expect(find.textContaining('eligible for a ₹2 late-cancellation fee'), findsOneWidget);
 
       // Confirm cancellation
       await tester.tap(find.text('Confirm Cancellation'));
       await tester.pumpAndSettle();
 
-      // SnackBar shows ₹2 policy disclosure
-      expect(find.textContaining('Disclosed ₹2 cancellation fee policy recorded'), findsOneWidget);
+      // SnackBar shows policy notice
+      expect(find.textContaining('Late cancellation noted under policy'), findsOneWidget);
     });
 
     testWidgets('CustomerBookingsScreen does not display another customer bookings from shopOwnerProvider', (tester) async {
@@ -698,7 +868,7 @@ void main() {
         customerName: 'Customer',
         customerPhone: '+91 98765 00001',
         items: items1,
-        scheduledTime: DateTime.now(),
+        scheduledTime: DateTime.now().add(const Duration(days: 2)),
         paymentMethod: PaymentCollectionMethod.directToShop,
         idempotencyKey: 'key-alpha',
       );
@@ -711,7 +881,7 @@ void main() {
           customerName: 'Customer',
           customerPhone: '+91 98765 00001',
           items: items2,
-          scheduledTime: DateTime.now(),
+          scheduledTime: DateTime.now().add(const Duration(days: 2)),
           paymentMethod: PaymentCollectionMethod.directToShop,
           idempotencyKey: 'key-alpha',
         ),
@@ -732,7 +902,7 @@ void main() {
         customerName: 'Customer',
         customerPhone: '+91 98765 00001',
         items: const [BookingServiceItem(serviceId: 's1', serviceName: 'Service', pricePaise: 20000, durationMinutes: 20)],
-        scheduledTime: DateTime.now(),
+        scheduledTime: DateTime.now().add(const Duration(days: 2)),
         paymentMethod: PaymentCollectionMethod.directToShop,
       );
 
@@ -759,23 +929,26 @@ void main() {
         customerName: 'Customer',
         customerPhone: '+91 98765 00001',
         items: const [BookingServiceItem(serviceId: 's1', serviceName: 'Service', pricePaise: 20000, durationMinutes: 20)],
-        scheduledTime: DateTime.now(),
+        scheduledTime: DateTime.now().add(const Duration(minutes: 30)),
         paymentMethod: PaymentCollectionMethod.directToShop,
       );
+      await repo.acceptBooking(booking.id);
 
-      // First cancellation on confirmed booking -> ₹2 fee
+      // First cancellation on approved booking within 1 hr -> eligible, 0 fee recorded
       final firstCancel = await repo.cancelBooking(
         bookingId: booking.id,
         cancelledBy: BookingCancellationParty.customer,
       );
-      expect(firstCancel.cancellationFeePaise, equals(200));
+      expect(firstCancel.cancellationFeeEligible, isTrue);
+      expect(firstCancel.cancellationFeePaise, equals(0));
 
       // Second cancellation on already cancelled booking -> returns existing without fee mutation
       final secondCancel = await repo.cancelBooking(
         bookingId: booking.id,
         cancelledBy: BookingCancellationParty.customer,
       );
-      expect(secondCancel.cancellationFeePaise, equals(200));
+      expect(secondCancel.cancellationFeeEligible, isTrue);
+      expect(secondCancel.cancellationFeePaise, equals(0));
       expect(secondCancel.bookingStatus, equals(BookingLifecycleStatus.cancelled));
     });
 
@@ -788,7 +961,7 @@ void main() {
         customerName: 'Customer',
         customerPhone: '+91 98765 00001',
         items: const [BookingServiceItem(serviceId: 's1', serviceName: 'Service', pricePaise: 20000, durationMinutes: 20)],
-        scheduledTime: DateTime.now(),
+        scheduledTime: DateTime.now().add(const Duration(days: 2)),
         paymentMethod: PaymentCollectionMethod.directToShop,
       );
 
@@ -817,7 +990,7 @@ void main() {
         customerName: 'Customer Alpha',
         customerPhone: '+91 98765 11111',
         items: const [BookingServiceItem(serviceId: 's1', serviceName: 'S1', pricePaise: 10000, durationMinutes: 10)],
-        scheduledTime: DateTime.now(),
+        scheduledTime: DateTime.now().add(const Duration(days: 2)),
         paymentMethod: PaymentCollectionMethod.directToShop,
       );
 
@@ -827,7 +1000,7 @@ void main() {
         customerName: 'Customer Beta',
         customerPhone: '+91 98765 22222',
         items: const [BookingServiceItem(serviceId: 's2', serviceName: 'S2', pricePaise: 20000, durationMinutes: 20)],
-        scheduledTime: DateTime.now(),
+        scheduledTime: DateTime.now().add(const Duration(days: 2)),
         paymentMethod: PaymentCollectionMethod.directToShop,
       );
 
@@ -885,7 +1058,7 @@ void main() {
         customerName: 'Jerry',
         customerPhone: '+91 98765 00001',
         items: items,
-        scheduledTime: DateTime.now(),
+        scheduledTime: DateTime.now().add(const Duration(days: 2)),
         paymentMethod: PaymentCollectionMethod.directToShop,
         idempotencyKey: 'idemp-duplicate-items-test',
       );
@@ -905,7 +1078,7 @@ void main() {
         customerName: 'Jerry',
         customerPhone: '+91 98765 00001',
         items: const [BookingServiceItem(serviceId: 's1', serviceName: 'Haircut', pricePaise: 25000, durationMinutes: 30)],
-        scheduledTime: DateTime.now(),
+        scheduledTime: DateTime.now().add(const Duration(days: 2)),
         paymentMethod: PaymentCollectionMethod.directToShop,
       );
 
@@ -930,7 +1103,7 @@ void main() {
         customerName: 'Test',
         customerPhone: '+91 98765 00001',
         items: const [BookingServiceItem(serviceId: 's1', serviceName: 'S1', pricePaise: 10000, durationMinutes: 15)],
-        scheduledTime: DateTime.now(),
+        scheduledTime: DateTime.now().add(const Duration(days: 2)),
         paymentMethod: PaymentCollectionMethod.directToShop,
         idempotencyKey: 'clear-key-1',
       );
@@ -940,4 +1113,603 @@ void main() {
       expect(repo.count, equals(0));
     });
   });
+
+  group('CustomerBookingsScreen — Async State & Pull-to-Refresh Tests', () {
+    testWidgets('Renders GlamLoadingIndicator while initial fetch is loading, then settles to content', (tester) async {
+      final delayedRepo = _DelayedBookingRepository();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            bookingRepositoryProvider.overrideWithValue(delayedRepo),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const CustomerBookingsScreen(),
+          ),
+        ),
+      );
+      // Pump initial frame before async completer finishes
+      await tester.pump();
+
+      expect(find.byType(GlamLoadingIndicator), findsOneWidget);
+      expect(find.text('Loading your appointments...'), findsOneWidget);
+
+      // Complete the fetch
+      delayedRepo.completer.complete([]);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(GlamLoadingIndicator), findsNothing);
+      expect(find.text('No Upcoming Appointments'), findsOneWidget);
+    });
+
+    testWidgets('Renders GlamErrorState when initial fetch fails, and retry triggers reload', (tester) async {
+      final errorRepo = _FailingFetchBookingRepository();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            bookingRepositoryProvider.overrideWithValue(errorRepo),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const CustomerBookingsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(GlamErrorState), findsOneWidget);
+      expect(find.text('Unable to Load Bookings'), findsOneWidget);
+      expect(find.textContaining('Could not load your appointments'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+
+      // Tap Retry button
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      expect(errorRepo.fetchCount, greaterThanOrEqualTo(2));
+    });
+
+    testWidgets('Tabs render RefreshIndicator for pull-to-refresh capability', (tester) async {
+      final mockRepo = MockBookingRepository();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            bookingRepositoryProvider.overrideWithValue(mockRepo),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const CustomerBookingsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(RefreshIndicator), findsWidgets);
+    });
+
+    testWidgets('Active Turn tab Refresh Status button triggers provider refresh and shows feedback', (tester) async {
+      final activeBooking = ShopBooking(
+        id: 'bk-active-turn-1',
+        token: '#Q-77',
+        shopId: 'urban_gents_barber',
+        shopName: 'Urban Gents Barber',
+        customerName: 'Jerry',
+        customerPhone: '+91 98765 00001',
+        serviceName: 'Beard Trim',
+        serviceDurationMinutes: 20,
+        stylistName: 'Rahul',
+        scheduledTime: DateTime.now(),
+        bookingStatus: BookingLifecycleStatus.confirmed,
+        queueStatus: QueueLifecycleStatus.waiting,
+        originalPricePaise: 15000,
+        finalPricePaise: 15000,
+      );
+
+      final mockRepo = MockBookingRepository([activeBooking]);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            bookingRepositoryProvider.overrideWithValue(mockRepo),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const CustomerBookingsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Switch to Active Turn tab
+      await tester.tap(find.text('Active Turn'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('#Q-77'), findsOneWidget);
+      expect(find.text('Refresh Status'), findsOneWidget);
+
+      // Tap Refresh Status
+      await tester.tap(find.text('Refresh Status'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Queue position refreshed: Token #Q-77 active.'), findsOneWidget);
+    });
+  });
+
+  group('Home and Bookings Queue Token Synchronization Regression Tests', () {
+    testWidgets('Both CustomerHomeScreen and CustomerBookingsScreen display identical dynamic token (#Q-1) for active booking', (tester) async {
+      final activeBooking = ShopBooking(
+        id: 'bk-dynamic-1',
+        token: '#Q-1',
+        shopId: 'shop-enrich',
+        shopName: 'Enrich Salon & Spa',
+        customerName: 'Jerry',
+        customerPhone: '+91 98765 00001',
+        serviceName: 'Hair Styling & Beard Trim',
+        serviceDurationMinutes: 40,
+        stylistName: 'Deepak',
+        scheduledTime: DateTime.now().add(const Duration(hours: 1)),
+        bookingStatus: BookingLifecycleStatus.confirmed,
+        queueStatus: QueueLifecycleStatus.waiting,
+        originalPricePaise: 50000,
+        finalPricePaise: 50000,
+        items: const [
+          BookingServiceItem(
+            serviceId: 'srv-1',
+            serviceName: 'Hair Styling',
+            pricePaise: 30000,
+            durationMinutes: 25,
+            category: 'Hair',
+          ),
+          BookingServiceItem(
+            serviceId: 'srv-2',
+            serviceName: 'Beard Trim',
+            pricePaise: 20000,
+            durationMinutes: 15,
+            category: 'Beard',
+          ),
+        ],
+      );
+
+      final mockRepo = MockBookingRepository([activeBooking]);
+
+      // 1. Verify CustomerHomeScreen displays dynamic token #Q-1 and never hardcoded #Q-14
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            bookingRepositoryProvider.overrideWithValue(mockRepo),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const CustomerHomeScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('ACTIVE TURN'), findsOneWidget);
+      expect(find.text('Enrich Salon & Spa'), findsOneWidget);
+      expect(find.text('#Q-1'), findsOneWidget);
+      expect(find.text('#Q-14'), findsNothing);
+      expect(find.text('Track My Turn'), findsOneWidget);
+
+      // 2. Verify CustomerBookingsScreen displays identical token #Q-1
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            bookingRepositoryProvider.overrideWithValue(mockRepo),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const CustomerBookingsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Switch to Active Turn tab
+      await tester.tap(find.text('Active Turn'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('#Q-1'), findsWidgets);
+      expect(find.text('#Q-14'), findsNothing);
+      expect(find.text('Enrich Salon & Spa'), findsWidgets);
+    });
+
+    testWidgets('CustomerHomeScreen honestly hides active turn card when customer has zero active bookings', (tester) async {
+      final mockRepo = MockBookingRepository([]);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            bookingRepositoryProvider.overrideWithValue(mockRepo),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const CustomerHomeScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Card is honestly absent — no hardcoded #Q-14 or fake active turn shown
+      expect(find.text('ACTIVE TURN'), findsNothing);
+      expect(find.text('#Q-14'), findsNothing);
+      expect(find.text('#Q-1'), findsNothing);
+      expect(find.text('Track My Turn'), findsNothing);
+
+      // Core home screen elements still render cleanly
+      expect(find.text('Categories'), findsOneWidget);
+      expect(find.text('Available Shops'), findsOneWidget);
+    });
+
+    testWidgets('CustomerHomeScreen renders inService status chip and Serving Now status accurately', (tester) async {
+      final inServiceBooking = ShopBooking(
+        id: 'bk-serving-1',
+        token: '#Q-42',
+        shopId: 'shop-naturals',
+        shopName: 'Naturals Lounge',
+        customerName: 'Jerry',
+        customerPhone: '+91 98765 00001',
+        serviceName: 'Hydra Facial',
+        serviceDurationMinutes: 60,
+        stylistName: 'Pooja',
+        scheduledTime: DateTime.now(),
+        bookingStatus: BookingLifecycleStatus.confirmed,
+        queueStatus: QueueLifecycleStatus.inService,
+        originalPricePaise: 80000,
+        finalPricePaise: 80000,
+      );
+
+      final mockRepo = MockBookingRepository([inServiceBooking]);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            bookingRepositoryProvider.overrideWithValue(mockRepo),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const CustomerHomeScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('ACTIVE TURN'), findsOneWidget);
+      expect(find.text('Naturals Lounge'), findsOneWidget);
+      expect(find.text('#Q-42'), findsOneWidget);
+      expect(find.text('In Service'), findsOneWidget);
+      expect(find.text('Serving Now'), findsOneWidget);
+    });
+  });
+
+  group('SupabaseBookingRepository — Customer-Safe Error Translation Tests', () {
+    final sampleItems = const [
+      BookingServiceItem(
+        serviceId: 'srv-1',
+        serviceName: 'Haircut',
+        pricePaise: 50000,
+        durationMinutes: 30,
+      ),
+    ];
+    final testTime = DateTime(2026, 11, 1, 10, 0);
+
+    group('createBooking error translation', () {
+      test('translates PGRST202 into user-friendly scheduling unavailable message and preserves code', () async {
+        final repo = SupabaseBookingRepository(
+          FailingBookingRemoteDataSource(
+            exception: const ServerException(
+              message: 'Could not find the function public.create_booking in schema cache',
+              code: 'PGRST202',
+            ),
+          ),
+        );
+
+        expect(
+          () => repo.createBooking(
+            shopId: 'shop-1',
+            shopName: 'Test Shop',
+            customerName: 'Customer',
+            customerPhone: '+91 98765 00001',
+            items: sampleItems,
+            scheduledTime: testTime,
+            paymentMethod: PaymentCollectionMethod.directToShop,
+          ),
+          throwsA(
+            isA<ServerFailure>()
+                .having((f) => f.code, 'code', 'PGRST202')
+                .having(
+                  (f) => f.message,
+                  'message',
+                  'Scheduling is temporarily unavailable or not configured. Please try again later or contact support.',
+                ),
+          ),
+        );
+      });
+
+      test('translates 23P01 into slot conflict message and preserves code', () async {
+        final repo = SupabaseBookingRepository(
+          FailingBookingRemoteDataSource(
+            exception: const ServerException(
+              message: 'conflicting key value violates exclusion constraint "bookings_shop_time_overlap"',
+              code: '23P01',
+            ),
+          ),
+        );
+
+        expect(
+          () => repo.createBooking(
+            shopId: 'shop-1',
+            shopName: 'Test Shop',
+            customerName: 'Customer',
+            customerPhone: '+91 98765 00001',
+            items: sampleItems,
+            scheduledTime: testTime,
+            paymentMethod: PaymentCollectionMethod.directToShop,
+          ),
+          throwsA(
+            isA<ServerFailure>()
+                .having((f) => f.code, 'code', '23P01')
+                .having(
+                  (f) => f.message,
+                  'message',
+                  'The selected time slot was just booked by another customer. Please select another time.',
+                ),
+          ),
+        );
+      });
+
+      test('translates 42501 into permissions message and preserves code', () async {
+        final repo = SupabaseBookingRepository(
+          FailingBookingRemoteDataSource(
+            exception: const ServerException(
+              message: 'permission denied for table bookings',
+              code: '42501',
+            ),
+          ),
+        );
+
+        expect(
+          () => repo.createBooking(
+            shopId: 'shop-1',
+            shopName: 'Test Shop',
+            customerName: 'Customer',
+            customerPhone: '+91 98765 00001',
+            items: sampleItems,
+            scheduledTime: testTime,
+            paymentMethod: PaymentCollectionMethod.directToShop,
+          ),
+          throwsA(
+            isA<ServerFailure>()
+                .having((f) => f.code, 'code', '42501')
+                .having(
+                  (f) => f.message,
+                  'message',
+                  'You cannot perform this action. Please sign in or verify your permissions.',
+                ),
+          ),
+        );
+      });
+
+      test('translates "Shop timezone has not been confirmed" and preserves technical code', () async {
+        final repo = SupabaseBookingRepository(
+          FailingBookingRemoteDataSource(
+            exception: const ServerException(
+              message: 'Exception: Shop timezone has not been confirmed for scheduling.',
+              code: 'P0001',
+            ),
+          ),
+        );
+
+        expect(
+          () => repo.createBooking(
+            shopId: 'shop-1',
+            shopName: 'Test Shop',
+            customerName: 'Customer',
+            customerPhone: '+91 98765 00001',
+            items: sampleItems,
+            scheduledTime: testTime,
+            paymentMethod: PaymentCollectionMethod.directToShop,
+          ),
+          throwsA(
+            isA<ServerFailure>()
+                .having((f) => f.code, 'code', 'P0001')
+                .having(
+                  (f) => f.message,
+                  'message',
+                  'This shop has not completed its scheduling configuration. Please contact the shop directly or choose another shop.',
+                ),
+          ),
+        );
+      });
+
+      test('unrelated server error is passed through unmodified with its code', () async {
+        final repo = SupabaseBookingRepository(
+          FailingBookingRemoteDataSource(
+            exception: const ServerException(
+              message: 'Database gateway timed out after 30000ms',
+              code: '504',
+            ),
+          ),
+        );
+
+        expect(
+          () => repo.createBooking(
+            shopId: 'shop-1',
+            shopName: 'Test Shop',
+            customerName: 'Customer',
+            customerPhone: '+91 98765 00001',
+            items: sampleItems,
+            scheduledTime: testTime,
+            paymentMethod: PaymentCollectionMethod.directToShop,
+          ),
+          throwsA(
+            isA<ServerFailure>()
+                .having((f) => f.code, 'code', '504')
+                .having((f) => f.message, 'message', 'Database gateway timed out after 30000ms'),
+          ),
+        );
+      });
+    });
+
+    group('rescheduleBooking error translation', () {
+      test('translates PGRST202 into user-friendly scheduling unavailable message and preserves code', () async {
+        final repo = SupabaseBookingRepository(
+          FailingBookingRemoteDataSource(
+            exception: const ServerException(
+              message: 'Could not find the function public.reschedule_booking in schema cache',
+              code: 'PGRST202',
+            ),
+          ),
+        );
+
+        expect(
+          () => repo.rescheduleBooking(
+            bookingId: 'bk-123',
+            newScheduledTime: testTime,
+          ),
+          throwsA(
+            isA<ServerFailure>()
+                .having((f) => f.code, 'code', 'PGRST202')
+                .having(
+                  (f) => f.message,
+                  'message',
+                  'Scheduling is temporarily unavailable or not configured. Please try again later or contact support.',
+                ),
+          ),
+        );
+      });
+
+      test('translates 23P01 into slot conflict message and preserves code', () async {
+        final repo = SupabaseBookingRepository(
+          FailingBookingRemoteDataSource(
+            exception: const ServerException(
+              message: 'conflicting key value violates exclusion constraint',
+              code: '23P01',
+            ),
+          ),
+        );
+
+        expect(
+          () => repo.rescheduleBooking(
+            bookingId: 'bk-123',
+            newScheduledTime: testTime,
+          ),
+          throwsA(
+            isA<ServerFailure>()
+                .having((f) => f.code, 'code', '23P01')
+                .having(
+                  (f) => f.message,
+                  'message',
+                  'The selected time slot was just booked by another customer. Please select another time.',
+                ),
+          ),
+        );
+      });
+
+      test('translates 42501 into permissions message and preserves code', () async {
+        final repo = SupabaseBookingRepository(
+          FailingBookingRemoteDataSource(
+            exception: const ServerException(
+              message: 'permission denied for function reschedule_booking',
+              code: '42501',
+            ),
+          ),
+        );
+
+        expect(
+          () => repo.rescheduleBooking(
+            bookingId: 'bk-123',
+            newScheduledTime: testTime,
+          ),
+          throwsA(
+            isA<ServerFailure>()
+                .having((f) => f.code, 'code', '42501')
+                .having(
+                  (f) => f.message,
+                  'message',
+                  'You cannot perform this action. Please sign in or verify your permissions.',
+                ),
+          ),
+        );
+      });
+
+      test('translates "Shop timezone has not been confirmed" and preserves technical code', () async {
+        final repo = SupabaseBookingRepository(
+          FailingBookingRemoteDataSource(
+            exception: const ServerException(
+              message: 'Shop timezone has not been confirmed for salon scheduling.',
+              code: 'P0001',
+            ),
+          ),
+        );
+
+        expect(
+          () => repo.rescheduleBooking(
+            bookingId: 'bk-123',
+            newScheduledTime: testTime,
+          ),
+          throwsA(
+            isA<ServerFailure>()
+                .having((f) => f.code, 'code', 'P0001')
+                .having(
+                  (f) => f.message,
+                  'message',
+                  'This shop has not completed its scheduling configuration. Please contact the shop directly or choose another shop.',
+                ),
+          ),
+        );
+      });
+
+      test('unrelated server error on reschedule is passed through unmodified with its code', () async {
+        final repo = SupabaseBookingRepository(
+          FailingBookingRemoteDataSource(
+            exception: const ServerException(
+              message: 'Unexpected network reset during RPC',
+              code: 'NET_RESET',
+            ),
+          ),
+        );
+
+        expect(
+          () => repo.rescheduleBooking(
+            bookingId: 'bk-123',
+            newScheduledTime: testTime,
+          ),
+          throwsA(
+            isA<ServerFailure>()
+                .having((f) => f.code, 'code', 'NET_RESET')
+                .having((f) => f.message, 'message', 'Unexpected network reset during RPC'),
+          ),
+        );
+      });
+    });
+  });
+}
+
+class _DelayedBookingRepository extends MockBookingRepository {
+  final Completer<List<ShopBooking>> completer = Completer<List<ShopBooking>>();
+
+  @override
+  Future<List<ShopBooking>> getCustomerBookings({
+    required String customerPhone,
+    String? customerId,
+  }) {
+    return completer.future;
+  }
+}
+
+class _FailingFetchBookingRepository extends MockBookingRepository {
+  int fetchCount = 0;
+
+  @override
+  Future<List<ShopBooking>> getCustomerBookings({
+    required String customerPhone,
+    String? customerId,
+  }) async {
+    fetchCount++;
+    throw const ServerFailure(message: 'Connection timed out.');
+  }
 }

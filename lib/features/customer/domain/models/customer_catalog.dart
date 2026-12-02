@@ -157,6 +157,11 @@ class ExploreShopItem {
   final String? duration;
   final String? serves;
   final bool hasTherapistPreference;
+  final bool hasRealRating;
+  final String? description;
+  final List<String>? photos;
+  final List<String>? amenities;
+  final String? operatingHours;
 
   const ExploreShopItem({
     String? id,
@@ -172,6 +177,11 @@ class ExploreShopItem {
     this.duration,
     this.serves,
     this.hasTherapistPreference = false,
+    this.hasRealRating = false,
+    this.description,
+    this.photos,
+    this.amenities,
+    this.operatingHours,
   }) : id = id ?? '';
 
   /// Computes the effective shop ID, defaulting to canonical ID for mock items if missing.
@@ -186,7 +196,13 @@ class ExploreShopItem {
     final id = row['id']?.toString() ?? '';
     final name = row['name']?.toString() ?? 'Shop';
     final address = row['address']?.toString() ?? '';
-    final rating = row['rating']?.toString() ?? '4.8';
+
+    // Unverified static ratings must not reach customer presentation until
+    // genuine review aggregation infrastructure exists in the database.
+    const bool hasRealRating = false;
+    const String rating = '';
+    const String? serves = null;
+    final description = row['description']?.toString();
 
     final categories = shopServices
         .map((s) => s.category)
@@ -194,11 +210,11 @@ class ExploreShopItem {
         .toSet()
         .toList();
 
-    String group = 'Hair & Skin';
+    String group = 'General';
     if (shopServices.isNotEmpty) {
       group = shopServices.first.group;
     } else if (categories.isNotEmpty) {
-      group = CategoryGroupData.findGroupByChildCategory(categories.first)?.title ?? 'Hair & Skin';
+      group = CategoryGroupData.findGroupByChildCategory(categories.first)?.title ?? 'General';
     }
 
     final servicesOffered = shopServices.map((s) => s.name).toList();
@@ -225,12 +241,6 @@ class ExploreShopItem {
         ? (minDuration == maxDuration ? '$minDuration mins' : '$minDuration–$maxDuration mins')
         : null;
 
-    final isBeautyParlour = categories.any((c) => c.toLowerCase().contains('parlour'));
-    final isBarber = categories.any((c) => c.toLowerCase().contains('barber'));
-    final serves = isBeautyParlour
-        ? 'Women only'
-        : (isBarber ? 'Men only' : 'Women & Men');
-
     final isSpa = group == 'SPA' || categories.any((c) => c.toLowerCase() == 'spa');
 
     return ExploreShopItem(
@@ -239,7 +249,7 @@ class ExploreShopItem {
       address: address,
       rating: rating,
       group: group,
-      categories: categories.isNotEmpty ? categories : ['General'],
+      categories: categories.isNotEmpty ? categories : const ['Service Partner'],
       availability: 'Open • Accepting Bookings',
       queueInfo: 'Appointments Available',
       servicesOffered: servicesOffered,
@@ -247,6 +257,8 @@ class ExploreShopItem {
       duration: duration,
       serves: serves,
       hasTherapistPreference: isSpa,
+      hasRealRating: hasRealRating,
+      description: description,
     );
   }
 }

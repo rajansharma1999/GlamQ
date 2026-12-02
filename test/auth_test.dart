@@ -1277,6 +1277,117 @@ void main() {
       expect(find.text('Urban Gents Barber'), findsNothing);
     });
   });
+
+  group('Backend Failure Handling & Connection Truthfulness Tests', () {
+    testWidgets('AuthScreen mode badge reflects unreachable status when backend is down', (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            isSupabaseInitializedProvider.overrideWithValue(true),
+            supabaseConnectionStatusProvider.overrideWith((ref) => Future.value(SupabaseConnectionStatus.unreachable)),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const AuthScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Supabase Configured • Backend Unreachable'), findsOneWidget);
+    });
+
+    testWidgets('AuthScreen mode badge reflects connected status when backend is reachable', (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            isSupabaseInitializedProvider.overrideWithValue(true),
+            supabaseConnectionStatusProvider.overrideWith((ref) => Future.value(SupabaseConnectionStatus.connected)),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const AuthScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Supabase Connected • Real Session Mode'), findsOneWidget);
+    });
+
+    testWidgets('AuthScreen mode badge reflects connecting status while check is in progress', (tester) async {
+      final completer = Completer<SupabaseConnectionStatus>();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            isSupabaseInitializedProvider.overrideWithValue(true),
+            supabaseConnectionStatusProvider.overrideWith((ref) => completer.future),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const AuthScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Supabase Configured • Connecting...'), findsOneWidget);
+    });
+
+    test('AuthController signInWithEmail masks network and ClientException errors to prevent secret/URL leakage', () async {
+      final fakeClient = FakeAuthSupabaseClient();
+      fakeClient.authMock.signInError = Exception(
+        'ClientException: Failed to fetch, uri=http://127.0.0.1:54321/auth/v1/token?grant_type=password&apikey=secret_jwt_token_123',
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          isSupabaseInitializedProvider.overrideWithValue(true),
+          supabaseClientProvider.overrideWithValue(fakeClient),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final notifier = container.read(authControllerProvider.notifier);
+      final success = await notifier.signInWithEmail(
+        email: 'customer@glamq.in',
+        password: 'Password123!',
+      );
+
+      expect(success, isFalse);
+      final state = container.read(authControllerProvider);
+      expect(state.errorMessage, equals('Unable to reach the authentication server. Please check your network connection or verify that the local backend is running.'));
+      expect(state.errorMessage, isNot(contains('127.0.0.1')));
+      expect(state.errorMessage, isNot(contains('token')));
+      expect(state.errorMessage, isNot(contains('apikey')));
+      expect(state.errorMessage, isNot(contains('secret_jwt_token_123')));
+      expect(state.errorMessage, isNot(contains('grant_type')));
+    });
+
+    test('AuthController signInWithEmail sanitizes AuthException message containing sensitive tokens or URLs', () async {
+      final fakeClient = FakeAuthSupabaseClient();
+      fakeClient.authMock.signInError = const sb.AuthException(
+        'Server returned 401: apikey or token invalid for http://127.0.0.1:54321/auth/v1/token?grant_type=password',
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          isSupabaseInitializedProvider.overrideWithValue(true),
+          supabaseClientProvider.overrideWithValue(fakeClient),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final notifier = container.read(authControllerProvider.notifier);
+      final success = await notifier.signInWithEmail(
+        email: 'customer@glamq.in',
+        password: 'WrongPassword!',
+      );
+
+      expect(success, isFalse);
+      final state = container.read(authControllerProvider);
+      expect(state.errorMessage, equals('Authentication failed. Please check your credentials and try again.'));
+      expect(state.errorMessage, isNot(contains('127.0.0.1')));
+      expect(state.errorMessage, isNot(contains('apikey')));
+    });
+  });
 }
 
 // ---------------------------------------------------------------------------

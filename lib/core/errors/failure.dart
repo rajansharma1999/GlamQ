@@ -34,6 +34,14 @@ class ServerFailure extends Failure {
   });
 }
 
+/// Resource not found failure.
+class NotFoundFailure extends Failure {
+  const NotFoundFailure({
+    required super.message,
+    super.code = 'NOT_FOUND',
+  });
+}
+
 /// Connectivity or network failure.
 class NetworkFailure extends Failure {
   const NetworkFailure({

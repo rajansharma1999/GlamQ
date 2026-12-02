@@ -6,7 +6,7 @@ import '../../domain/repositories/customer_catalog_repository.dart';
 ///
 /// Supplies deterministic mock fixtures for offline execution, integration testing,
 /// and widget tests without connecting to Supabase.
-class MockCustomerCatalogRepository implements CustomerCatalogRepository {
+class MockCustomerCatalogRepository extends CustomerCatalogRepository {
   final List<ExploreShopItem>? _shops;
   final List<ExploreServiceItem>? _services;
 

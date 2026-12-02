@@ -16,7 +16,8 @@ class ShopOwnerShellScreen extends StatelessWidget {
     if (location.startsWith('/shop-owner/bookings')) return 1;
     if (location.startsWith('/shop-owner/slots')) return 2;
     if (location.startsWith('/shop-owner/earnings')) return 3;
-    if (location.startsWith('/shop-owner/profile')) return 4;
+    if (location.startsWith('/shop-owner/profile') ||
+        location.startsWith('/shop-owner/settings')) return 4;
     return 0; // default to Dashboard
   }
 

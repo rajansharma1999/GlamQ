@@ -10,12 +10,15 @@ import '../../../../core/utils/responsive.dart';
 import '../../../../shared/widgets/glam_button.dart';
 import '../../../../shared/widgets/glam_card.dart';
 import '../../../../shared/widgets/glam_empty_state.dart';
+import '../../../../shared/widgets/glam_error_state.dart';
+import '../../../../shared/widgets/glam_loading_indicator.dart';
 import '../../../../shared/widgets/glam_status_chip.dart';
 import '../../../booking/presentation/providers/booking_repository_provider.dart';
 import '../../../shop_owner/domain/models/shop_booking.dart';
 import '../../../shop_owner/presentation/providers/shop_owner_provider.dart';
 import '../../domain/models/customer_catalog.dart';
 import '../providers/customer_catalog_provider.dart';
+import '../widgets/glam_reschedule_dialog.dart';
 
 /// Customer Bookings Management Screen.
 ///
@@ -50,6 +53,54 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
   @override
   Widget build(BuildContext context) {
     final customerBookingsAsync = ref.watch(customerBookingsProvider);
+
+    // 1. Initial loading state before any data is loaded
+    if (customerBookingsAsync.isLoading && !customerBookingsAsync.hasValue) {
+      return Scaffold(
+        backgroundColor: AppColors.background,
+        appBar: AppBar(
+          title: Text(
+            'My Bookings',
+            style: AppTypography.titleLarge(AppColors.textInverse).copyWith(
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+        body: const SafeArea(
+          child: Center(
+            child: GlamLoadingIndicator(
+              message: 'Loading your appointments...',
+            ),
+          ),
+        ),
+      );
+    }
+
+    // 2. Initial error state when bookings could not be retrieved
+    if (customerBookingsAsync.hasError && !customerBookingsAsync.hasValue) {
+      return Scaffold(
+        backgroundColor: AppColors.background,
+        appBar: AppBar(
+          title: Text(
+            'My Bookings',
+            style: AppTypography.titleLarge(AppColors.textInverse).copyWith(
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+        body: SafeArea(
+          child: Center(
+            child: GlamErrorState(
+              title: 'Unable to Load Bookings',
+              message: 'Could not load your appointments. Please check your network connection and try again.',
+              retryLabel: 'Retry',
+              onRetry: () => ref.read(customerBookingsProvider.notifier).refresh(),
+            ),
+          ),
+        ),
+      );
+    }
+
     final allBookings = customerBookingsAsync.asData?.value ?? [];
     final catalog = ref.watch(customerCatalogProvider).asData?.value;
 
@@ -178,35 +229,40 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
   /// 1. UPCOMING TAB
   Widget _buildUpcomingTab(List<ShopBooking> bookings, CustomerCatalog? catalog) {
     if (bookings.isEmpty) {
-      return const SingleChildScrollView(
-        padding: AppSpacing.screenPadding,
-        child: GlamEmptyState(
-          icon: Icons.calendar_month_outlined,
-          title: 'No Upcoming Appointments',
-          description: 'Browse shops in Explore to select services and book your next appointment.',
+      return RefreshIndicator(
+        onRefresh: () => ref.read(customerBookingsProvider.notifier).refresh(),
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: AppSpacing.screenPadding,
+          child: const SizedBox(
+            height: 400,
+            child: GlamEmptyState(
+              icon: Icons.calendar_month_outlined,
+              title: 'No Upcoming Appointments',
+              description: 'Browse shops in Explore to select services and book your next appointment.',
+            ),
+          ),
         ),
       );
     }
 
-    return ListView.separated(
-      padding: AppSpacing.screenPadding,
-      itemCount: bookings.length,
-      separatorBuilder: (_, _) => AppSpacing.gapVerticalSm,
-      itemBuilder: (context, index) {
-        final b = bookings[index];
-        return _buildUpcomingBookingCard(context, b, catalog);
-      },
+    return RefreshIndicator(
+      onRefresh: () => ref.read(customerBookingsProvider.notifier).refresh(),
+      child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: AppSpacing.screenPadding,
+        itemCount: bookings.length,
+        separatorBuilder: (_, _) => AppSpacing.gapVerticalSm,
+        itemBuilder: (context, index) {
+          final b = bookings[index];
+          return _buildUpcomingBookingCard(context, b, catalog);
+        },
+      ),
     );
   }
 
   Widget _buildUpcomingBookingCard(BuildContext context, ShopBooking booking, CustomerCatalog? catalog) {
-    final hour = booking.scheduledTime.hour > 12
-        ? booking.scheduledTime.hour - 12
-        : booking.scheduledTime.hour;
-    final minute =
-        booking.scheduledTime.minute == 0 ? '00' : '${booking.scheduledTime.minute}';
-    final amPm = booking.scheduledTime.hour >= 12 ? 'PM' : 'AM';
-    final formattedTime = 'Today • $hour:$minute $amPm';
+    final formattedTime = booking.scheduledDateTimeFormatted;
 
     final isConfirmed = booking.bookingStatus == BookingLifecycleStatus.confirmed;
 
@@ -239,9 +295,9 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
               ),
               AppSpacing.gapHorizontalXs,
               GlamStatusChip(
-                label: isConfirmed ? 'Confirmed' : 'Pending',
+                label: isConfirmed ? 'Confirmed' : 'Pending Approval',
                 variant: isConfirmed ? GlamStatusVariant.success : GlamStatusVariant.warning,
-                icon: isConfirmed ? Icons.check_circle_outline : Icons.hourglass_empty,
+                icon: isConfirmed ? Icons.check_circle_outline : Icons.hourglass_top_rounded,
               ),
             ],
           ),
@@ -303,21 +359,29 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
           ),
           AppSpacing.gapVerticalSm,
 
-          // 5. Arrival Instruction
+          // 5. Arrival / Expectation Guidance
           Container(
             padding: AppSpacing.paddingAllSm,
             decoration: BoxDecoration(
-              color: AppColors.surfaceVariant,
+              color: isConfirmed ? AppColors.surfaceVariant : AppColors.warningContainer.withValues(alpha: 0.25),
               borderRadius: AppRadius.borderMedium,
-              border: Border.all(color: AppColors.border),
+              border: Border.all(
+                color: isConfirmed ? AppColors.border : AppColors.warning.withValues(alpha: 0.3),
+              ),
             ),
             child: Row(
               children: [
-                const Icon(Icons.info_outline, size: 16, color: AppColors.primary),
+                Icon(
+                  isConfirmed ? Icons.info_outline : Icons.schedule_rounded,
+                  size: 16,
+                  color: isConfirmed ? AppColors.primary : AppColors.warning,
+                ),
                 AppSpacing.gapHorizontalXs,
                 Expanded(
                   child: Text(
-                    'Arrive 10 mins before your slot. You will enter the live turn queue upon arrival.',
+                    isConfirmed
+                        ? 'Confirmed Appointment • Arrive 10 mins before your slot. You will enter the live turn queue upon arrival.'
+                        : 'Appointment Requested • Awaiting salon confirmation. The salon will review and confirm your slot within 15 minutes.',
                     style: AppTypography.caption(AppColors.textPrimary),
                   ),
                 ),
@@ -326,26 +390,69 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
           ),
           AppSpacing.gapVerticalMd,
 
-          // 6. Actions: Cancel Appointment (with disclosed policy) vs View Turn
+          // 6. Actions: Live Queue Status (for confirmed) or Status Notice (for pending)
+          if (isConfirmed) ...[
+            GlamPrimaryButton(
+              label: 'Live Queue Status',
+              icon: const Icon(Icons.queue, size: 16),
+              onPressed: () => _tabController.animateTo(1),
+            ),
+            AppSpacing.gapVerticalSm,
+          ] else ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceVariant,
+                borderRadius: AppRadius.borderSmall,
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.hourglass_empty, size: 14, color: AppColors.warning),
+                  AppSpacing.gapHorizontalXs,
+                  Expanded(
+                    child: Text(
+                      'Live queue entry activates once approved by salon.',
+                      style: AppTypography.caption(AppColors.textSecondary),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            AppSpacing.gapVerticalSm,
+          ],
           Row(
             children: [
-              Expanded(
-                child: GlamOutlinedButton(
-                  label: 'Cancel Booking',
-                  icon: const Icon(Icons.close, size: 16),
-                  onPressed: () => _confirmCustomerCancellation(context, booking, catalog),
+              if (booking.canReschedule) ...[
+                Expanded(
+                  child: GlamOutlinedButton(
+                    key: Key('btn_reschedule_${booking.id}'),
+                    label: 'Reschedule',
+                    icon: const Icon(Icons.edit_calendar_outlined, size: 16),
+                    onPressed: () => _showRescheduleDialog(context, booking, catalog),
+                  ),
                 ),
-              ),
-              AppSpacing.gapHorizontalSm,
-              Expanded(
-                child: GlamPrimaryButton(
-                  label: 'Live Queue Status',
-                  icon: const Icon(Icons.queue, size: 16),
-                  onPressed: () => _tabController.animateTo(1),
+                AppSpacing.gapHorizontalSm,
+              ],
+              if (booking.canCustomerCancel) ...[
+                Expanded(
+                  child: GlamOutlinedButton(
+                    label: 'Cancel Booking',
+                    icon: const Icon(Icons.close, size: 16),
+                    onPressed: () => _confirmCustomerCancellation(context, booking, catalog),
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
+          if (!booking.canCustomerCancel && booking.isPastStart) ...[
+            Padding(
+              padding: const EdgeInsets.only(top: AppSpacing.xs),
+              child: Text(
+                'Appointment start time has passed. Cancellation is no longer available.',
+                style: AppTypography.caption(AppColors.textSecondary),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -354,12 +461,19 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
   /// 2. ACTIVE TURN TAB
   Widget _buildActiveTrackingTab(List<ShopBooking> activeTurns, CustomerCatalog? catalog) {
     if (activeTurns.isEmpty) {
-      return const SingleChildScrollView(
-        padding: AppSpacing.screenPadding,
-        child: GlamEmptyState(
-          icon: Icons.hourglass_empty,
-          title: 'No Active Turn in Queue',
-          description: 'When you arrive and check in for an appointment, your live position will appear here.',
+      return RefreshIndicator(
+        onRefresh: () => ref.read(customerBookingsProvider.notifier).refresh(),
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: AppSpacing.screenPadding,
+          child: const SizedBox(
+            height: 400,
+            child: GlamEmptyState(
+              icon: Icons.hourglass_empty,
+              title: 'No Active Turn in Queue',
+              description: 'When you arrive and check in for an appointment, your live position will appear here.',
+            ),
+          ),
         ),
       );
     }
@@ -367,11 +481,14 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
     final topBooking = activeTurns.first;
     final isInService = topBooking.queueStatus == QueueLifecycleStatus.inService;
 
-    return SingleChildScrollView(
-      padding: AppSpacing.screenPadding,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
+    return RefreshIndicator(
+      onRefresh: () => ref.read(customerBookingsProvider.notifier).refresh(),
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: AppSpacing.screenPadding,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
           GlamCard(
             borderColor: AppColors.secondary.withValues(alpha: 0.5),
             color: AppColors.secondaryContainer.withValues(alpha: 0.15),
@@ -494,7 +611,9 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
                 GlamPrimaryButton(
                   label: 'Refresh Status',
                   icon: const Icon(Icons.refresh, size: 18),
-                  onPressed: () {
+                  onPressed: () async {
+                    await ref.read(customerBookingsProvider.notifier).refresh();
+                    if (!mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(content: Text('Queue position refreshed: Token ${topBooking.token} active.')),
                     );
@@ -505,27 +624,38 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
           ),
         ],
       ),
-    );
-  }
+    ),
+  );
+}
 
   /// 3. PAST TAB
   Widget _buildPastTab(List<ShopBooking> pastBookings, CustomerCatalog? catalog) {
     if (pastBookings.isEmpty) {
-      return const SingleChildScrollView(
-        padding: AppSpacing.screenPadding,
-        child: GlamEmptyState(
-          icon: Icons.history_outlined,
-          title: 'No Past Bookings Yet',
-          description: 'Your completed services and cancellation history will be listed here.',
+      return RefreshIndicator(
+        onRefresh: () => ref.read(customerBookingsProvider.notifier).refresh(),
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: AppSpacing.screenPadding,
+          child: const SizedBox(
+            height: 400,
+            child: GlamEmptyState(
+              icon: Icons.history_outlined,
+              title: 'No Past Bookings Yet',
+              description: 'Your completed services and cancellation history will be listed here.',
+            ),
+          ),
         ),
       );
     }
 
-    return ListView.separated(
-      padding: AppSpacing.screenPadding,
-      itemCount: pastBookings.length,
-      separatorBuilder: (_, _) => AppSpacing.gapVerticalSm,
-      itemBuilder: (context, index) {
+    return RefreshIndicator(
+      onRefresh: () => ref.read(customerBookingsProvider.notifier).refresh(),
+      child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: AppSpacing.screenPadding,
+        itemCount: pastBookings.length,
+        separatorBuilder: (_, _) => AppSpacing.gapVerticalSm,
+        itemBuilder: (context, index) {
         final b = pastBookings[index];
         final isCompleted = b.bookingStatus == BookingLifecycleStatus.completed;
         final isCancelled = b.bookingStatus == BookingLifecycleStatus.cancelled;
@@ -562,13 +692,30 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
-                    'Paid: ${b.finalPriceFormatted} (${b.paymentMethod.displayName})',
+                    'Total: ${b.finalPriceFormatted}',
+                    style: AppTypography.caption(AppColors.textPrimary).copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  Text(
+                    isCancelled && b.paymentStatus == PaymentSettlementStatus.pending
+                        ? 'Payment status: Cancelled — no payment recorded in GlamQ'
+                        : switch (b.paymentStatus) {
+                            PaymentSettlementStatus.collected =>
+                              'Payment recorded as collected (${b.paymentMethod.displayName})',
+                            PaymentSettlementStatus.settled =>
+                              'Payment recorded as settled (${b.paymentMethod.displayName})',
+                            PaymentSettlementStatus.refunded =>
+                              'Payment recorded as refunded',
+                            PaymentSettlementStatus.partiallyRefunded =>
+                              'Payment recorded as partially refunded',
+                            PaymentSettlementStatus.pending =>
+                              'Payment pending (${b.paymentMethod.displayName})',
+                          },
                     style: AppTypography.caption(AppColors.textSecondary),
                   ),
                   if (isCancelled && b.cancellationFeeEligible)
                     Text(
-                      'Cancellation Fee: ${b.cancellationFeeFormatted}',
-                      style: AppTypography.caption(AppColors.error).copyWith(fontWeight: FontWeight.bold),
+                      'Late Cancellation (Policy Eligible)',
+                      style: AppTypography.caption(AppColors.warning).copyWith(fontWeight: FontWeight.bold),
                     )
                   else if (isCompleted)
                     Text(
@@ -581,14 +728,56 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
           ),
         );
       },
+    ),
+  );
+}
+
+  /// Open Reschedule Appointment Dialog
+  void _showRescheduleDialog(BuildContext context, ShopBooking booking, [CustomerCatalog? catalog]) {
+    final effectiveShopName = _resolveShopName(booking, catalog);
+    showDialog<ShopBooking>(
+      context: context,
+      builder: (ctx) => GlamRescheduleDialog(
+        booking: booking,
+        shopName: effectiveShopName,
+        onRescheduled: (updated) {
+          ref.read(customerBookingsProvider.notifier).refresh();
+        },
+      ),
     );
   }
 
-  /// Disclosed ₹2 Cancellation Policy Confirmation Dialog
+  /// Disclosed Cancellation Policy Confirmation Dialog
   void _confirmCustomerCancellation(BuildContext context, ShopBooking booking, [CustomerCatalog? catalog]) {
-    final isConfirmed = booking.bookingStatus == BookingLifecycleStatus.confirmed;
     final feeRupees = AppConstants.initialCancellationFee.toInt();
     final effectiveShopName = _resolveShopName(booking, catalog);
+    final isPending = booking.bookingStatus == BookingLifecycleStatus.pending;
+    final isLateEligible = booking.isCustomerLateCancellationEligible;
+
+    final String policyTitle;
+    final String policyDescription;
+    final Color badgeColor;
+    final IconData badgeIcon;
+
+    if (isPending) {
+      policyTitle = 'Free Cancellation';
+      policyDescription =
+          'Your appointment has not yet been confirmed by the salon. Cancellation is completely free (₹0 fee).';
+      badgeColor = AppColors.success;
+      badgeIcon = Icons.check_circle_outline;
+    } else if (!isLateEligible) {
+      policyTitle = 'Free Cancellation';
+      policyDescription =
+          'Your appointment is confirmed and more than 1 hour remains before your slot. Cancellation is completely free (₹0 fee).';
+      badgeColor = AppColors.success;
+      badgeIcon = Icons.check_circle_outline;
+    } else {
+      policyTitle = 'Late Cancellation Notice';
+      policyDescription =
+          'Under the GlamQ cancellation policy, cancelling within 1 hour of your confirmed appointment is eligible for a ₹$feeRupees late-cancellation fee. No fee is being collected or charged at this time.';
+      badgeColor = AppColors.warning;
+      badgeIcon = Icons.warning_amber_rounded;
+    }
 
     showDialog(
       context: context,
@@ -603,14 +792,10 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
             Container(
               padding: const EdgeInsets.all(AppSpacing.sm),
               decoration: BoxDecoration(
-                color: isConfirmed
-                    ? AppColors.error.withValues(alpha: 0.1)
-                    : AppColors.success.withValues(alpha: 0.1),
+                color: badgeColor.withValues(alpha: 0.1),
                 borderRadius: AppRadius.borderMedium,
                 border: Border.all(
-                  color: isConfirmed
-                      ? AppColors.error.withValues(alpha: 0.3)
-                      : AppColors.success.withValues(alpha: 0.3),
+                  color: badgeColor.withValues(alpha: 0.3),
                 ),
               ),
               child: Column(
@@ -619,14 +804,14 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
                   Row(
                     children: [
                       Icon(
-                        isConfirmed ? Icons.warning_amber_rounded : Icons.check_circle_outline,
+                        badgeIcon,
                         size: 16,
-                        color: isConfirmed ? AppColors.error : AppColors.success,
+                        color: badgeColor,
                       ),
                       AppSpacing.gapHorizontalXxs,
                       Text(
-                        isConfirmed ? 'Cancellation Fee Applies' : 'Free Cancellation',
-                        style: AppTypography.bodySmall(isConfirmed ? AppColors.error : AppColors.success).copyWith(
+                        policyTitle,
+                        style: AppTypography.bodySmall(badgeColor).copyWith(
                           fontWeight: FontWeight.bold,
                         ),
                       ),
@@ -634,9 +819,7 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
                   ),
                   AppSpacing.gapVerticalXxs,
                   Text(
-                    isConfirmed
-                        ? 'Under the GlamQ policy, cancelling after shop confirmation incurs a ₹$feeRupees cancellation fee. No platform completion fee is charged.'
-                        : 'Your booking has not yet been confirmed by the shop. Cancellation is completely free (₹0 fee).',
+                    policyDescription,
                     style: AppTypography.caption(AppColors.textPrimary),
                   ),
                 ],
@@ -669,8 +852,8 @@ class _CustomerBookingsScreenState extends ConsumerState<CustomerBookingsScreen>
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(
-                        isConfirmed
-                            ? 'Booking cancelled. Disclosed ₹$feeRupees cancellation fee policy recorded.'
+                        isLateEligible
+                            ? 'Booking cancelled. Late cancellation noted under policy.'
                             : 'Booking cancelled with ₹0 fee.',
                       ),
                     ),

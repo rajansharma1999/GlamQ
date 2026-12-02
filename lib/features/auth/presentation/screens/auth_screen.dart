@@ -160,8 +160,51 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authControllerProvider);
-    final isLiveConnected = ref.watch(isSupabaseInitializedProvider);
-    final showDemoRoleLauncher = !isLiveConnected && !kReleaseMode;
+    final isConfigured = ref.watch(isSupabaseInitializedProvider);
+    final connectionStatusAsync = ref.watch(supabaseConnectionStatusProvider);
+    final showDemoRoleLauncher = !isConfigured && !kReleaseMode;
+
+    final connectionStatus = connectionStatusAsync.value ??
+        (isConfigured
+            ? SupabaseConnectionStatus.checking
+            : SupabaseConnectionStatus.unconfigured);
+
+    final Color badgeBg;
+    final Color badgeBorder;
+    final Color badgeTextColor;
+    final IconData badgeIcon;
+    final String badgeText;
+
+    switch (connectionStatus) {
+      case SupabaseConnectionStatus.connected:
+        badgeBg = AppColors.success.withValues(alpha: 0.1);
+        badgeBorder = AppColors.success.withValues(alpha: 0.3);
+        badgeTextColor = AppColors.success;
+        badgeIcon = Icons.cloud_done_outlined;
+        badgeText = 'Supabase Connected • Real Session Mode';
+        break;
+      case SupabaseConnectionStatus.unreachable:
+        badgeBg = AppColors.error.withValues(alpha: 0.1);
+        badgeBorder = AppColors.error.withValues(alpha: 0.3);
+        badgeTextColor = AppColors.error;
+        badgeIcon = Icons.cloud_off_outlined;
+        badgeText = 'Supabase Configured • Backend Unreachable';
+        break;
+      case SupabaseConnectionStatus.checking:
+        badgeBg = AppColors.secondaryContainer.withValues(alpha: 0.5);
+        badgeBorder = AppColors.secondary.withValues(alpha: 0.3);
+        badgeTextColor = AppColors.secondaryDark;
+        badgeIcon = Icons.sync;
+        badgeText = 'Supabase Configured • Connecting...';
+        break;
+      case SupabaseConnectionStatus.unconfigured:
+        badgeBg = AppColors.secondaryContainer.withValues(alpha: 0.5);
+        badgeBorder = AppColors.secondary.withValues(alpha: 0.3);
+        badgeTextColor = AppColors.secondaryDark;
+        badgeIcon = Icons.developer_mode;
+        badgeText = 'Local Development Mode (Offline Mock Active)';
+        break;
+    }
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -179,38 +222,33 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                   AppSpacing.gapVerticalMd,
 
                   // Mode Indicator Badge
-                  Container(
-                    padding: AppSpacing.paddingAllSm,
-                    decoration: BoxDecoration(
-                      color: isLiveConnected
-                          ? AppColors.success.withValues(alpha: 0.1)
-                          : AppColors.secondaryContainer.withValues(alpha: 0.5),
-                      borderRadius: AppRadius.borderMedium,
-                      border: Border.all(
-                        color: isLiveConnected
-                            ? AppColors.success.withValues(alpha: 0.3)
-                            : AppColors.secondary.withValues(alpha: 0.3),
+                  InkWell(
+                    onTap: isConfigured
+                        ? () => ref.refresh(supabaseConnectionStatusProvider)
+                        : null,
+                    borderRadius: AppRadius.borderMedium,
+                    child: Container(
+                      padding: AppSpacing.paddingAllSm,
+                      decoration: BoxDecoration(
+                        color: badgeBg,
+                        borderRadius: AppRadius.borderMedium,
+                        border: Border.all(color: badgeBorder),
                       ),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          isLiveConnected ? Icons.cloud_done_outlined : Icons.developer_mode,
-                          color: isLiveConnected ? AppColors.success : AppColors.secondaryDark,
-                          size: 20,
-                        ),
-                        AppSpacing.gapHorizontalSm,
-                        Expanded(
-                          child: Text(
-                            isLiveConnected
-                                ? 'Supabase Connected • Real Session Mode'
-                                : 'Local Development Mode (Offline Mock Active)',
-                            style: AppTypography.bodySmall(
-                              isLiveConnected ? AppColors.success : AppColors.secondaryDark,
-                            ).copyWith(fontWeight: FontWeight.w600),
+                      child: Row(
+                        children: [
+                          Icon(badgeIcon, color: badgeTextColor, size: 20),
+                          AppSpacing.gapHorizontalSm,
+                          Expanded(
+                            child: Text(
+                              badgeText,
+                              style: AppTypography.bodySmall(badgeTextColor)
+                                  .copyWith(fontWeight: FontWeight.w600),
+                            ),
                           ),
-                        ),
-                      ],
+                          if (isConfigured && connectionStatus == SupabaseConnectionStatus.unreachable)
+                            Icon(Icons.refresh, size: 16, color: badgeTextColor),
+                        ],
+                      ),
                     ),
                   ),
                   AppSpacing.gapVerticalMd,
